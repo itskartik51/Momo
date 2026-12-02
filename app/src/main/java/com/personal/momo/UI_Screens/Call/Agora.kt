@@ -80,7 +80,7 @@ object AgoraCallEngine {
                 )
                 rtcEngine?.setDefaultAudioRoutetoSpeakerphone(false)
                 return true
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 onError(e.localizedMessage ?: "Engine Init Error")
                 return false
             }
@@ -144,30 +144,36 @@ object AgoraCallEngine {
     }
 
     fun joinRoom(channelName: String, uid: Int = 0): Boolean {
-        val engine = rtcEngine ?: return false
-        val token = buildToken(channelName, uid)
-        val options = ChannelMediaOptions().apply {
-            channelProfile = Constants.CHANNEL_PROFILE_COMMUNICATION
-            clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
-            autoSubscribeAudio = true
-            publishMicrophoneTrack = true
+        return try {
+            val engine = rtcEngine ?: return false
+            val token = buildToken(channelName, uid)
+            val options = ChannelMediaOptions().apply {
+                channelProfile = Constants.CHANNEL_PROFILE_COMMUNICATION
+                clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
+                autoSubscribeAudio = true
+                publishMicrophoneTrack = true
+            }
+            engine.joinChannel(token, channelName, uid, options) == 0
+        } catch (_: Throwable) {
+            false
         }
-        return engine.joinChannel(token, channelName, uid, options) == 0
     }
 
     fun leaveRoom() {
         try {
             rtcEngine?.leaveChannel()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     fun setMute(isMuted: Boolean) {
-        rtcEngine?.muteLocalAudioStream(isMuted)
+        try {
+            rtcEngine?.muteLocalAudioStream(isMuted)
+        } catch (_: Throwable) {}
     }
 
     fun setSpeakerphone(enabled: Boolean) {
         try {
             rtcEngine?.setEnableSpeakerphone(enabled)
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 }
