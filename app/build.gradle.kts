@@ -112,8 +112,8 @@ dependencies {
     // Airbnb Lottie for Jetpack Compose
     implementation("com.airbnb.android:lottie-compose:6.4.0")
 
-    // Agora Voice SDK for Realtime Calling
-    implementation("io.agora.rtc:voice-sdk:4.3.1")
+    // Agora Voice SDK for Realtime Calling (16 KB page size compatible)
+    implementation("io.agora.rtc:voice-sdk:4.5.1")
 
     // AndroidX Media3 Suite
     implementation("androidx.media3:media3-transformer:1.3.1")
