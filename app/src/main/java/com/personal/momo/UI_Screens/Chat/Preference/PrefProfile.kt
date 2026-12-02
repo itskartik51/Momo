@@ -55,6 +55,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.storage.FirebaseStorage
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.CoroutineScope
@@ -96,6 +97,12 @@ object PrefProfileManager {
     @Volatile
     private var isInitialized = false
 
+    // [COMPANION] In-memory avatar injection for Guest mode (never persists to SharedPreferences)
+    fun applyGuestAvatarsInMemory(myPath: String, partnerPath: String) {
+        _myAvatarUrlFlow.value = myPath
+        _partnerAvatarUrlFlow.value = partnerPath
+    }
+
     private fun getAvatarsDirectory(context: Context): File {
         val dir = File(context.applicationContext.filesDir, "chat_avatars")
         if (!dir.exists()) dir.mkdirs()
@@ -109,6 +116,9 @@ object PrefProfileManager {
     }
 
     fun init(context: Context) {
+        // [COMPANION] Guest mode never connects to Firestore or writes avatar files to permanent storage
+        if (CompanionSessionStore.isGuestMode) return
+
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -238,6 +248,11 @@ object PrefProfileManager {
         onProgress: (Boolean) -> Unit,
         onComplete: (Boolean) -> Unit
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            onProgress(false)
+            onComplete(false)
+            return
+        }
         val appContext = context.applicationContext
         val currentUserId = CacheManager.getAppUserId(appContext)
         val isMomo = currentUserId.equals("Momo", ignoreCase = true)
