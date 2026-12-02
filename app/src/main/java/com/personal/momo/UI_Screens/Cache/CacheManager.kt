@@ -10,6 +10,7 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import com.personal.momo.SecurityConfig
 import com.personal.momo.UI_Screens.Calendar.MomoEvent
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +54,10 @@ object CacheManager {
     private var homeConfigListener: ListenerRegistration? = null
     private var rawFinderActiveMap: Map<*, *>? = null
 
+    // [COMPANION] In-memory override for Guest identity (zero disk persistence)
+    @Volatile
+    private var guestUserIdOverride: String? = null
+
     private val _avatarUrlFlow = MutableStateFlow<String?>(null)
     val avatarUrlFlow: StateFlow<String?> = _avatarUrlFlow.asStateFlow()
 
@@ -80,6 +85,16 @@ object CacheManager {
     private val _trackerStateFlow = MutableStateFlow(TrackerState())
     val trackerStateFlow: StateFlow<TrackerState> = _trackerStateFlow.asStateFlow()
 
+    // [COMPANION] Set or clear Guest user ID in RAM only
+    fun setGuestUserIdInMemory(userId: String?) {
+        guestUserIdOverride = userId?.takeIf { it.isNotBlank() }
+        if (!userId.isNullOrBlank()) {
+            _appUserIdFlow.value = userId
+        } else if (CompanionSessionStore.isGuestMode) {
+            _appUserIdFlow.value = "Kanu"
+        }
+    }
+
     fun updateTrackerState(state: TrackerState) {
         _trackerStateFlow.value = state
     }
@@ -103,6 +118,8 @@ object CacheManager {
     }
 
     fun init(context: Context) {
+        // [COMPANION] Guest mode never initializes Firestore sync
+        if (CompanionSessionStore.isGuestMode) return
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }
@@ -199,6 +216,10 @@ object CacheManager {
     }
 
     fun getAppUserId(context: Context): String {
+        // [COMPANION] Return in-memory Host identity while in Guest mode
+        if (CompanionSessionStore.isGuestMode) {
+            return guestUserIdOverride ?: _appUserIdFlow.value
+        }
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }
@@ -210,6 +231,7 @@ object CacheManager {
     }
 
     fun setAppUserId(context: Context, userId: String) {
+        if (CompanionSessionStore.isGuestMode) return
         if (prefs == null) {
             prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }
@@ -219,6 +241,7 @@ object CacheManager {
     }
 
     fun updateTym(newTym: Long) {
+        if (CompanionSessionStore.isGuestMode) return
         saveTym(newTym)
 
         ensureAuth {
@@ -243,6 +266,7 @@ object CacheManager {
     }
 
     private fun ensureAuth(onReady: () -> Unit) {
+        if (CompanionSessionStore.isGuestMode) return
         val auth = FirebaseAuth.getInstance()
         if (auth.currentUser != null) {
             onReady()
@@ -262,6 +286,7 @@ object CacheManager {
     }
 
     fun addPeriodDate(date: LocalDate) {
+        if (CompanionSessionStore.isGuestMode) return
         val updatedDates = (_periodDatesFlow.value + date).distinct().sorted()
         savePeriodDates(updatedDates)
 
@@ -291,6 +316,7 @@ object CacheManager {
     }
 
     fun addEvent(event: MomoEvent) {
+        if (CompanionSessionStore.isGuestMode) return
         val updatedEvents = (_eventsFlow.value.filterNot { it.id == event.id } + event).sortedBy { it.date }
         saveEvents(updatedEvents)
 
@@ -341,6 +367,7 @@ object CacheManager {
     }
 
     private fun startHomeConfigRealtimeSync() {
+        if (CompanionSessionStore.isGuestMode) return
         if (homeConfigListener != null) return
         ensureAuth {
             val db = FirebaseFirestore.getInstance()
@@ -381,6 +408,7 @@ object CacheManager {
     }
 
     private fun updateMyFinderActiveInFirestore(enabled: Boolean) {
+        if (CompanionSessionStore.isGuestMode) return
         ensureAuth {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
@@ -404,6 +432,7 @@ object CacheManager {
     }
 
     fun syncFromFirestore() {
+        if (CompanionSessionStore.isGuestMode) return
         ensureAuth {
             CoroutineScope(Dispatchers.IO).launch {
                 val db = FirebaseFirestore.getInstance()
