@@ -52,6 +52,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,7 +75,15 @@ object PrefNameManager {
     @Volatile
     private var isInitialized = false
 
+    // [COMPANION] In-memory partner display name for Guest mode (zero disk storage)
+    fun applyGuestPartnerNameInMemory(name: String) {
+        _partnerDisplayNameFlow.value = name
+    }
+
     fun init(context: Context) {
+        // [COMPANION] Guest mode never reads SharedPreferences or listens to Firestore
+        if (CompanionSessionStore.isGuestMode) return
+
         val appContext = context.applicationContext
         val currentUserId = CacheManager.getAppUserId(appContext)
         val isMomo = currentUserId.equals("Momo", ignoreCase = true)
@@ -94,6 +103,11 @@ object PrefNameManager {
         val appContext = context.applicationContext
         if (_partnerDisplayNameFlow.value.isNotBlank()) {
             return _partnerDisplayNameFlow.value
+        }
+
+        if (CompanionSessionStore.isGuestMode) {
+            val currentUserId = CacheManager.getAppUserId(appContext)
+            return if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
         }
 
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -128,6 +142,10 @@ object PrefNameManager {
     }
 
     fun updatePartnerDisplayName(context: Context, newName: String, onComplete: (Boolean) -> Unit) {
+        if (CompanionSessionStore.isGuestMode) {
+            onComplete(false)
+            return
+        }
         val appContext = context.applicationContext
         val trimmedName = newName.trim()
         if (trimmedName.isEmpty()) {
