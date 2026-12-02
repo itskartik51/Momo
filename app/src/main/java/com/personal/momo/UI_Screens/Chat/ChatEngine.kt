@@ -11,6 +11,8 @@ import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.messaging.FirebaseMessaging
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionClient
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.Chat.Media.FirebaseMediaManager
 import com.personal.momo.UI_Screens.Chat.Media.MediaCompressor
 import com.personal.momo.UI_Screens.Chat.Media.MediaCrypto
@@ -51,6 +53,10 @@ object ChatEngine {
     @Volatile
     private var isChatScreenActive = false
 
+    // [COMPANION] Tracks whether connected Guest device currently has ChatScreen open
+    @Volatile
+    private var isCompanionGuestInChat = false
+
     @Volatile
     private var boundMyCode: Int = -1
 
@@ -72,7 +78,67 @@ object ChatEngine {
     private val _mediaProgressFlow = MutableStateFlow(mapOf<String, MediaTransferProgress>())
     val mediaProgressFlow = _mediaProgressFlow.asStateFlow()
 
-    fun isChatScreenActive(): Boolean = isChatScreenActive
+    fun isChatScreenActive(): Boolean = isChatScreenActive || isCompanionGuestInChat
+
+    // [COMPANION] Guest RAM flow updaters
+    fun applyGuestPartnerPresence(presence: PartnerPresence) {
+        _partnerPresenceFlow.value = presence
+    }
+
+    fun applyGuestMediaProgress(progressMap: Map<String, MediaTransferProgress>) {
+        _mediaProgressFlow.value = progressMap
+    }
+
+    // [COMPANION] Host presence sync when Guest opens or closes ChatScreen
+    fun setPresenceFromCompanion(context: Context, guestInChat: Boolean) {
+        if (CompanionSessionStore.isGuestMode) return
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        val wasEffective = isChatScreenActive || isCompanionGuestInChat
+        isCompanionGuestInChat = guestInChat
+        val nowEffective = isChatScreenActive || isCompanionGuestInChat
+
+        val myCode = getMySenderCode(appContext)
+        val presenceRef = database.reference
+            .child("momo_chat")
+            .child("presence")
+            .child(myCode.toString())
+
+        if (nowEffective) {
+            ChatNotificationManager.clearNotifications(appContext)
+            val disconnectUpdates = mapOf<String, Any>(
+                "inChat" to false,
+                "isTyping" to false,
+                "lastSeen" to ServerValue.TIMESTAMP
+            )
+            presenceRef.onDisconnect().updateChildren(disconnectUpdates)
+            presenceRef.updateChildren(
+                mapOf<String, Any>(
+                    "inChat" to true,
+                    "lastSeen" to ServerValue.TIMESTAMP
+                )
+            )
+            if (guestInChat) {
+                markChatAsRead(appContext)
+            }
+        } else {
+            presenceRef.onDisconnect().cancel()
+            presenceRef.child("inChat").onDisconnect().setValue(false)
+            presenceRef.child("isTyping").onDisconnect().setValue(false)
+            if (wasEffective) {
+                presenceRef.updateChildren(
+                    mapOf<String, Any>(
+                        "inChat" to false,
+                        "isTyping" to false,
+                        "lastSeen" to ServerValue.TIMESTAMP
+                    )
+                )
+            } else {
+                presenceRef.child("inChat").setValue(false)
+                presenceRef.child("isTyping").setValue(false)
+            }
+        }
+    }
 
     fun getMySenderCode(context: Context? = appContextRef): Int {
         val currentUserId = if (context != null) {
@@ -96,6 +162,7 @@ object ChatEngine {
     }
 
     fun updateFCMToken(context: Context, explicitToken: String? = null) {
+        if (CompanionSessionStore.isGuestMode) return
         val appContext = context.applicationContext
         val myCode = getMySenderCode(appContext)
 
@@ -122,6 +189,9 @@ object ChatEngine {
     }
 
     fun startEngine(context: Context) {
+        // [COMPANION] Guest mode never connects to Firebase
+        if (CompanionSessionStore.isGuestMode) return
+
         val appContext = context.applicationContext
         appContextRef = appContext
 
@@ -190,7 +260,7 @@ object ChatEngine {
             .child("presence")
             .child(myCode.toString())
 
-        if (isChatScreenActive) {
+        if (isChatScreenActive || isCompanionGuestInChat) {
             val disconnectUpdates = mapOf<String, Any>(
                 "inChat" to false,
                 "isTyping" to false,
@@ -239,10 +309,20 @@ object ChatEngine {
     }
 
     fun setChatScreenActive(context: Context, active: Boolean) {
+        if (CompanionSessionStore.isGuestMode) {
+            isChatScreenActive = active
+            CompanionClient.sendChatActive(active)
+            if (active) {
+                CompanionClient.sendMarkRead()
+            }
+            return
+        }
+
         val appContext = context.applicationContext
         appContextRef = appContext
-        val wasActive = isChatScreenActive
+        val wasEffective = isChatScreenActive || isCompanionGuestInChat
         isChatScreenActive = active
+        val nowEffective = isChatScreenActive || isCompanionGuestInChat
 
         val myCode = getMySenderCode(appContext)
         val presenceRef = database.reference
@@ -250,7 +330,7 @@ object ChatEngine {
             .child("presence")
             .child(myCode.toString())
 
-        if (active) {
+        if (nowEffective) {
             ChatNotificationManager.clearNotifications(appContext)
 
             val disconnectUpdates = mapOf<String, Any>(
@@ -265,13 +345,15 @@ object ChatEngine {
                 "lastSeen" to ServerValue.TIMESTAMP
             )
             presenceRef.updateChildren(activeUpdates)
-            markChatAsRead(appContext)
+            if (active) {
+                markChatAsRead(appContext)
+            }
         } else {
             presenceRef.onDisconnect().cancel()
             presenceRef.child("inChat").onDisconnect().setValue(false)
             presenceRef.child("isTyping").onDisconnect().setValue(false)
 
-            if (wasActive) {
+            if (wasEffective) {
                 val inactiveUpdates = mapOf<String, Any>(
                     "inChat" to false,
                     "isTyping" to false,
@@ -286,6 +368,11 @@ object ChatEngine {
     }
 
     fun setTyping(context: Context, typing: Boolean) {
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendTyping(typing)
+            return
+        }
+
         val appContext = context.applicationContext
         val myCode = getMySenderCode(appContext)
         val presenceRef = database.reference
@@ -302,10 +389,16 @@ object ChatEngine {
         replyToText: String? = null,
         replyToSenderId: Int? = null
     ) {
-        val appContext = context.applicationContext
-        appContextRef = appContext
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return
+
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendTextMessage(cleanText, replyToId)
+            return
+        }
+
+        val appContext = context.applicationContext
+        appContextRef = appContext
 
         val myCode = getMySenderCode(appContext)
         val partnerCode = getPartnerSenderCode(appContext)
@@ -334,10 +427,15 @@ object ChatEngine {
         messageId: String,
         newText: String
     ) {
-        val appContext = context.applicationContext
         val cleanText = newText.trim()
         if (cleanText.isEmpty()) return
 
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendEditMessage(messageId, cleanText)
+            return
+        }
+
+        val appContext = context.applicationContext
         val partnerCode = getPartnerSenderCode(appContext)
 
         engineScope.launch {
@@ -366,6 +464,12 @@ object ChatEngine {
         messageIds: Set<String>
     ) {
         if (messageIds.isEmpty()) return
+
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendUnsendMessages(messageIds)
+            return
+        }
+
         val appContext = context.applicationContext
         val partnerCode = getPartnerSenderCode(appContext)
 
@@ -395,6 +499,11 @@ object ChatEngine {
         messageId: String,
         emoji: String
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendReaction(messageId, emoji)
+            return
+        }
+
         val appContext = context.applicationContext
         appContextRef = appContext
         val myCode = getMySenderCode(appContext)
@@ -430,6 +539,17 @@ object ChatEngine {
         replyToText: String? = null,
         replyToSenderId: Int? = null
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendMediaMessage(
+                context = context,
+                mediaUri = mediaUri,
+                mediaType = mediaType,
+                caption = caption,
+                replyToId = replyToId
+            )
+            return
+        }
+
         val appContext = context.applicationContext
         appContextRef = appContext
 
@@ -622,7 +742,7 @@ object ChatEngine {
                 val bPrev = snapshot.child("bPrev").getValue(String::class.java)
                     ?: snapshot.child("blurPreview").getValue(String::class.java)
 
-                val activeNow = isChatScreenActive
+                val activeNow = isChatScreenActive || isCompanionGuestInChat
                 val initialDeliveryStatus = if (activeNow) 3 else 2
 
                 val incomingMessage = ChatMessage(
@@ -712,6 +832,11 @@ object ChatEngine {
     }
 
     fun downloadMediaMessage(context: Context, message: ChatMessage) {
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendDownloadMedia(message.id)
+            return
+        }
+
         val appContext = context.applicationContext
         val fileId = message.fileId ?: return
         val cryptoKey = message.cryptoKey ?: return
@@ -813,6 +938,11 @@ object ChatEngine {
     }
 
     fun markChatAsRead(context: Context) {
+        if (CompanionSessionStore.isGuestMode) {
+            CompanionClient.sendMarkRead()
+            return
+        }
+
         val appContext = context.applicationContext
         appContextRef = appContext
         val myCode = getMySenderCode(appContext)
