@@ -36,29 +36,35 @@ class CallService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         acquireCpuWakeLock()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                isServiceRunning = true
                 callerDisplayName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "Momo"
 
                 createNotificationChannel()
                 val notification = buildCallNotification()
 
-                val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 } else {
                     0
                 }
 
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIFICATION_ID,
-                    notification,
-                    serviceType
-                )
+                try {
+                    ServiceCompat.startForeground(
+                        this,
+                        NOTIFICATION_ID,
+                        notification,
+                        serviceType
+                    )
+                } catch (_: Throwable) {
+                    stopForegroundAndSelf()
+                }
             }
             ACTION_TOGGLE_MUTE -> {
                 CallManager.toggleMute(this)
@@ -73,7 +79,9 @@ class CallService : Service() {
                 stopForegroundAndSelf()
             }
             ACTION_UPDATE -> {
-                updateNotification()
+                if (isServiceRunning) {
+                    updateNotification()
+                }
             }
             ACTION_STOP -> {
                 stopForegroundAndSelf()
@@ -83,9 +91,11 @@ class CallService : Service() {
     }
 
     private fun updateNotification() {
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val notification = buildCallNotification()
-        notificationManager.notify(NOTIFICATION_ID, notification)
+        try {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val notification = buildCallNotification()
+            notificationManager.notify(NOTIFICATION_ID, notification)
+        } catch (_: Exception) {}
     }
 
     private fun buildCallNotification(): Notification {
@@ -226,12 +236,16 @@ class CallService : Service() {
     }
 
     private fun stopForegroundAndSelf() {
+        isServiceRunning = false
         releaseCpuWakeLock()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
         stopSelf()
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         releaseCpuWakeLock()
         super.onDestroy()
     }
@@ -267,6 +281,9 @@ class CallService : Service() {
 
         const val EXTRA_CALLER_NAME = "extra_caller_name"
 
+        @Volatile
+        private var isServiceRunning = false
+
         private const val PATH_MIC = "M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 1.34,3 3,3zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c3.28,-0.48 6,-3.3 6,-6.72h-1.7z"
         private const val PATH_MIC_OFF = "M19,11h-1.7c0,0.74 -0.16,1.43 -0.43,2.05l1.23,1.23c0.56,-0.98 0.9,-2.09 0.9,-3.28zm-4.02,0.17L15,11.02V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v0.18L10.82,7l4.16,4.17zM4.27,3L3,4.27l6.01,6.01V11c0,1.66 1.33,3 2.99,3 0.22,0 0.44,-0.03 0.65,-0.08l1.66,1.66c-0.71,0.33 -1.5,0.52 -2.31,0.52 -2.76,0 -5.3,-2.1 -5.3,-5.1H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c0.91,-0.13 1.77,-0.45 2.54,-0.9L19.73,21 21,19.73 4.27,3z"
         private const val PATH_SPEAKER = "M3,9v6h4l5,5V4L7,9H3zm13.5,3c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z"
@@ -275,29 +292,41 @@ class CallService : Service() {
         private const val PATH_CALL_END = "M12,9c-1.6,0 -3.15,0.25 -4.6,0.72v3.1c0,0.39 -0.23,0.74 -0.56,0.9 -0.98,0.49 -1.87,1.12 -2.66,1.85 -0.18,0.18 -0.43,0.28 -0.7,0.28 -0.28,0 -0.53,-0.11 -0.71,-0.29L0.29,13.08c-0.18,-0.17 -0.29,-0.42 -0.29,-0.7 0,-0.28 0.11,-0.53 0.29,-0.71C3.34,8.78 7.46,7 12,7s8.66,1.78 11.71,4.67c0.18,0.18 0.29,0.43 0.29,0.71 0,0.28 -0.11,0.53 -0.29,0.71l-2.48,2.48c-0.18,0.18 -0.43,0.29 -0.71,0.29 -0.27,0 -0.52,-0.11 -0.7,-0.28 -0.79,-0.74 -1.69,-1.36 -2.67,-1.85 -0.33,-0.16 -0.56,-0.5 -0.56,-0.9v-3.1C15.15,9.25 13.6,9 12,9z"
 
         fun start(context: Context, callerName: String) {
-            val intent = Intent(context, CallService::class.java).apply {
+            val intent = Intent(context.applicationContext, CallService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_CALLER_NAME, callerName)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.applicationContext.startForegroundService(intent)
+                } else {
+                    context.applicationContext.startService(intent)
+                }
+            } catch (_: Exception) {}
         }
 
         fun update(context: Context) {
-            val intent = Intent(context, CallService::class.java).apply {
+            if (!isServiceRunning) return
+            val intent = Intent(context.applicationContext, CallService::class.java).apply {
                 action = ACTION_UPDATE
             }
-            context.startService(intent)
+            try {
+                context.applicationContext.startService(intent)
+            } catch (_: Exception) {}
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, CallService::class.java).apply {
+            if (!isServiceRunning) return
+            val intent = Intent(context.applicationContext, CallService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            try {
+                context.applicationContext.startService(intent)
+            } catch (_: Exception) {
+                try {
+                    context.applicationContext.stopService(Intent(context.applicationContext, CallService::class.java))
+                } catch (_: Exception) {}
+            }
         }
     }
 }
