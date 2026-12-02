@@ -74,6 +74,7 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.Chat.Media.FirebaseMediaManager
 import com.personal.momo.UI_Screens.Chat.Media.MediaCompressor
 import com.personal.momo.UI_Screens.Chat.Media.MediaCrypto
@@ -187,6 +188,20 @@ object PrefWallpaperManager {
     @Volatile
     private var activeDownloadingFileId: String? = null
 
+    // [COMPANION] In-memory wallpaper injection for Guest mode (volatile only, wiped on disconnect)
+    fun applyGuestWallpaperInMemory(config: WallpaperConfig, file: File?) {
+        _configFlow.value = config
+        _localFileFlow.value = file
+        if (file != null && file.exists() && file.length() > 0L) {
+            scope.launch {
+                val bmp = decodeImageBitmapSafe(file)
+                _bitmapFlow.value = bmp
+            }
+        } else {
+            _bitmapFlow.value = null
+        }
+    }
+
     fun getWallpaperDir(context: Context): File {
         return File(MomoStorage.getMomoDir(context), "Media/Wallpapers").apply {
             if (!exists()) mkdirs()
@@ -198,6 +213,8 @@ object PrefWallpaperManager {
     }
 
     fun init(context: Context) {
+        // [COMPANION] Guest mode never connects to Firebase or persists wallpaper files
+        if (CompanionSessionStore.isGuestMode) return
         if (isInitialized) return
         isInitialized = true
 
@@ -385,6 +402,10 @@ object PrefWallpaperManager {
         dimLevel: Float,
         onComplete: (Boolean) -> Unit
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            onComplete(false)
+            return
+        }
         val current = _configFlow.value
         if (current.fileId.isBlank()) {
             onComplete(false)
@@ -428,6 +449,11 @@ object PrefWallpaperManager {
         onProgress: (Boolean) -> Unit,
         onComplete: (Boolean) -> Unit
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            onProgress(false)
+            onComplete(false)
+            return
+        }
         val appContext = context.applicationContext
         val previousFileId = _configFlow.value.fileId
         onProgress(true)
@@ -561,6 +587,10 @@ object PrefWallpaperManager {
         context: Context,
         onComplete: (Boolean) -> Unit
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            onComplete(false)
+            return
+        }
         val appContext = context.applicationContext
         val oldFileId = _configFlow.value.fileId
 
