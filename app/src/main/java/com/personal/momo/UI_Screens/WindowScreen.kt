@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,8 @@ import com.personal.momo.UI_Screens.Call.CallManager
 import com.personal.momo.UI_Screens.Call.CallScreen
 import com.personal.momo.UI_Screens.Chat.ChatEngine
 import com.personal.momo.UI_Screens.Chat.ChatScreen
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionGuestCallUnavailableScreen
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.Chat.InboxScreen
 import kotlinx.coroutines.launch
 
@@ -104,6 +107,7 @@ fun WindowScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val isGuestMode by CompanionSessionStore.isGuestModeFlow.collectAsState()
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { 2 }
@@ -112,10 +116,12 @@ fun WindowScreen(
     var isInChatDetail by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        ChatEngine.startEngine(context)
+        if (!CompanionSessionStore.isGuestMode) {
+            ChatEngine.startEngine(context)
+        }
     }
 
-    BackHandler(enabled = !CallManager.isIncomingCall && !CallManager.isCallActive) {
+    BackHandler(enabled = isGuestMode || (!CallManager.isIncomingCall && !CallManager.isCallActive)) {
         if (isInChatDetail) {
             isInChatDetail = false
         } else if (pagerState.currentPage != 0) {
@@ -127,7 +133,7 @@ fun WindowScreen(
         }
     }
 
-    if (CallManager.isIncomingCall || CallManager.isCallActive) {
+    if (!isGuestMode && (CallManager.isIncomingCall || CallManager.isCallActive)) {
         CallScreen(onBack = onBack)
     } else {
         if (isInChatDetail) {
@@ -153,13 +159,24 @@ fun WindowScreen(
                             )
                         }
                         1 -> {
-                            CallScreen(
-                                onBack = {
-                                    coroutineScope.launch {
-                                        pagerState.animateScrollToPage(0)
+                            // [COMPANION] Show Host-only info card on Call tab when running in Guest mode
+                            if (isGuestMode) {
+                                CompanionGuestCallUnavailableScreen(
+                                    onBackToChat = {
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(0)
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            } else {
+                                CallScreen(
+                                    onBack = {
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(0)
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
