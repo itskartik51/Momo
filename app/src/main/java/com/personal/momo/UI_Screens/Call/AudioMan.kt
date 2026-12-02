@@ -41,7 +41,9 @@ object AudioMan {
 
     fun start(context: Context) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        try {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        } catch (_: Exception) {}
         isSpeakerManuallySelected = false
 
         registerCallback(context)
@@ -99,7 +101,9 @@ object AudioMan {
                     debounceRefresh(context)
                 }
             }
-            audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
+            try {
+                audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
+            } catch (_: Exception) {}
         }
     }
 
@@ -111,7 +115,9 @@ object AudioMan {
 
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
-            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            try {
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            } catch (_: Exception) {}
         }
         audioDeviceCallback = null
     }
@@ -127,12 +133,18 @@ object AudioMan {
     fun refreshAndRoute(context: Context) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
 
-        if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        }
+        try {
+            if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+        } catch (_: Exception) {}
 
         val outputs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            try {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+            } catch (_: Exception) {
+                emptyList()
+            }
         } else {
             emptyList()
         }
@@ -184,31 +196,37 @@ object AudioMan {
 
         AgoraCallEngine.setSpeakerphone(false)
 
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = false
+        try {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = false
+        } catch (_: Exception) {}
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val target = audioManager.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-            }
-            if (target != null) {
-                audioManager.setCommunicationDevice(target)
-            } else {
-                retryRunnable?.let { mainHandler.removeCallbacks(it) }
-                retryRunnable = Runnable {
-                    val retryTarget = audioManager.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                    }
-                    if (retryTarget != null) {
-                        audioManager.setCommunicationDevice(retryTarget)
-                    }
+            try {
+                val target = audioManager.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
                 }
-                mainHandler.postDelayed(retryRunnable!!, 150L)
-            }
+                if (target != null) {
+                    audioManager.setCommunicationDevice(target)
+                } else {
+                    retryRunnable?.let { mainHandler.removeCallbacks(it) }
+                    retryRunnable = Runnable {
+                        try {
+                            val retryTarget = audioManager.availableCommunicationDevices.firstOrNull {
+                                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                            }
+                            if (retryTarget != null) {
+                                audioManager.setCommunicationDevice(retryTarget)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    mainHandler.postDelayed(retryRunnable!!, 150L)
+                }
+            } catch (_: Exception) {}
         } else {
             try {
                 audioManager.stopBluetoothSco()
@@ -224,29 +242,35 @@ object AudioMan {
 
         AgoraCallEngine.setSpeakerphone(false)
 
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = false
+        try {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = false
+        } catch (_: Exception) {}
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val target = audioManager.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-            }
-            if (target != null) {
-                audioManager.setCommunicationDevice(target)
-            } else {
-                retryRunnable?.let { mainHandler.removeCallbacks(it) }
-                retryRunnable = Runnable {
-                    val retryBt = audioManager.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    }
-                    if (retryBt != null) {
-                        audioManager.setCommunicationDevice(retryBt)
-                    }
+            try {
+                val target = audioManager.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
                 }
-                mainHandler.postDelayed(retryRunnable!!, 200L)
-            }
+                if (target != null) {
+                    audioManager.setCommunicationDevice(target)
+                } else {
+                    retryRunnable?.let { mainHandler.removeCallbacks(it) }
+                    retryRunnable = Runnable {
+                        try {
+                            val retryBt = audioManager.availableCommunicationDevices.firstOrNull {
+                                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                            }
+                            if (retryBt != null) {
+                                audioManager.setCommunicationDevice(retryBt)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    mainHandler.postDelayed(retryRunnable!!, 200L)
+                }
+            } catch (_: Exception) {}
         } else {
             try {
                 audioManager.startBluetoothSco()
@@ -262,16 +286,20 @@ object AudioMan {
 
         AgoraCallEngine.setSpeakerphone(true)
 
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = true
+        try {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = true
+        } catch (_: Exception) {}
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val target = audioManager.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-            }
-            if (target != null) {
-                audioManager.setCommunicationDevice(target)
-            }
+            try {
+                val target = audioManager.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+                if (target != null) {
+                    audioManager.setCommunicationDevice(target)
+                }
+            } catch (_: Exception) {}
         } else {
             try {
                 audioManager.stopBluetoothSco()
@@ -287,16 +315,20 @@ object AudioMan {
 
         AgoraCallEngine.setSpeakerphone(false)
 
-        @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = false
+        try {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = false
+        } catch (_: Exception) {}
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val target = audioManager.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            }
-            if (target != null) {
-                audioManager.setCommunicationDevice(target)
-            }
+            try {
+                val target = audioManager.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                if (target != null) {
+                    audioManager.setCommunicationDevice(target)
+                }
+            } catch (_: Exception) {}
         } else {
             try {
                 audioManager.stopBluetoothSco()
