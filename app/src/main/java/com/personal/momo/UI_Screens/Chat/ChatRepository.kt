@@ -2,6 +2,8 @@ package com.personal.momo.UI_Screens.Chat
 
 import android.content.Context
 import android.net.Uri
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionClient
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,6 +87,11 @@ object MomoStorage {
     fun resolveLocalMediaFile(context: Context, localPath: String?): File? {
         if (localPath.isNullOrBlank()) return null
 
+        val directFile = File(localPath)
+        if (directFile.isAbsolute && directFile.exists() && directFile.length() > 0L) return directFile
+
+        if (CompanionSessionStore.isGuestMode) return null
+
         val fileInMomo = File(getMomoDir(context), localPath)
         if (fileInMomo.exists() && fileInMomo.length() > 0L) return fileInMomo
 
@@ -105,7 +112,6 @@ object MomoStorage {
             if (candidateUpdates.exists() && candidateUpdates.length() > 0L) return candidateUpdates
         }
 
-        val directFile = File(localPath)
         if (directFile.exists() && directFile.length() > 0L) return directFile
 
         return null
@@ -151,7 +157,27 @@ object ChatRepository {
     @Volatile
     private var hasUnreadableExistingFile = false
 
+    // [COMPANION] RAM-only state helpers for Guest mode (never touches disk)
+    fun setGuestMessagesInMemory(messages: List<ChatMessage>) {
+        _messagesFlow.value = messages
+    }
+
+    fun updateGuestMessageLocalPathInMemory(messageId: String, localPath: String) {
+        val current = _messagesFlow.value
+        val idx = current.indexOfFirst { it.id == messageId }
+        if (idx >= 0) {
+            val updated = current.toMutableList()
+            updated[idx] = updated[idx].copy(localPath = localPath)
+            _messagesFlow.value = updated
+        }
+    }
+
+    fun clearGuestMessagesInMemory() {
+        _messagesFlow.value = emptyList()
+    }
+
     suspend fun init(context: Context) {
+        if (CompanionSessionStore.isGuestMode) return
         if (isInitialized) return
         loadMessages(context.applicationContext)
     }
@@ -261,6 +287,7 @@ object ChatRepository {
     }
 
     private fun ensureLoadedLocked(context: Context) {
+        if (CompanionSessionStore.isGuestMode) return
         if (isInitialized) return
 
         val file = File(MomoStorage.getChatDir(context), FILE_NAME)
@@ -313,6 +340,9 @@ object ChatRepository {
     }
 
     suspend fun restoreFromDefaultFile(context: Context): Result<Int> = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) {
+            return@withContext Result.failure(Exception("Unavailable in Companion mode"))
+        }
         mutex.withLock {
             try {
                 val appContext = context.applicationContext
@@ -339,6 +369,9 @@ object ChatRepository {
     }
 
     suspend fun restoreFromUri(context: Context, uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) {
+            return@withContext Result.failure(Exception("Unavailable in Companion mode"))
+        }
         mutex.withLock {
             try {
                 val appContext = context.applicationContext
@@ -395,6 +428,7 @@ object ChatRepository {
     }
 
     suspend fun purgeExpiredStatusQuotes(context: Context, activeStatusIds: Set<String>) = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext
         mutex.withLock {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
@@ -424,6 +458,7 @@ object ChatRepository {
     }
 
     suspend fun loadMessages(context: Context): List<ChatMessage> = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext _messagesFlow.value
         mutex.withLock {
             isInitialized = false
             ensureLoadedLocked(context.applicationContext)
@@ -432,6 +467,7 @@ object ChatRepository {
     }
 
     suspend fun saveMessage(context: Context, message: ChatMessage) = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext
         mutex.withLock {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
@@ -463,6 +499,7 @@ object ChatRepository {
         senderId: Int,
         emoji: String
     ): Boolean = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext false
         mutex.withLock {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
@@ -493,6 +530,7 @@ object ChatRepository {
     }
 
     suspend fun editMessageText(context: Context, messageId: String, newText: String): Boolean = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext false
         mutex.withLock {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
@@ -515,6 +553,7 @@ object ChatRepository {
     }
 
     suspend fun updateMessageStatus(context: Context, messageId: String, newStatus: Int): Boolean = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext false
         mutex.withLock {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
@@ -537,6 +576,13 @@ object ChatRepository {
     }
 
     suspend fun deleteMessages(context: Context, messageIds: Set<String>) = withContext(Dispatchers.IO) {
+        // [COMPANION] Forward Delete-For-Me action from Guest to Host
+        if (CompanionSessionStore.isGuestMode) {
+            if (messageIds.isNotEmpty()) {
+                CompanionClient.sendDeleteForMe(messageIds)
+            }
+            return@withContext
+        }
         mutex.withLock {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
@@ -565,12 +611,14 @@ object ChatRepository {
     }
 
     suspend fun getPendingMessages(): List<ChatMessage> = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext emptyList()
         mutex.withLock {
             _messagesFlow.value.filter { it.status == 0 }
         }
     }
 
     suspend fun markIncomingMessagesAsRead(context: Context, mySenderId: Int): List<String> = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext emptyList()
         mutex.withLock {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
@@ -597,6 +645,7 @@ object ChatRepository {
     }
 
     private fun writeMessagesToFile(context: Context, messages: List<ChatMessage>) {
+        if (CompanionSessionStore.isGuestMode) return
         try {
             val file = File(MomoStorage.getChatDir(context), FILE_NAME)
             if (hasUnreadableExistingFile && file.exists() && file.length() > 0L) {
