@@ -25,6 +25,7 @@ import com.google.firebase.database.Transaction
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.storage.FirebaseStorage
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.Chat.Media.FirebaseMediaManager
 import com.personal.momo.UI_Screens.Chat.Media.MediaCompressor
 import com.personal.momo.UI_Screens.Chat.Media.MediaCrypto
@@ -96,6 +97,7 @@ object StatusEngine {
     }
 
     fun isStatusCached(context: Context, status: StatusItem): Boolean {
+        if (CompanionSessionStore.isGuestMode) return false
         val file = getCacheFile(context, status)
         return file.exists() && file.length() > 0L
     }
@@ -111,6 +113,8 @@ object StatusEngine {
     }
 
     fun startListening(context: Context) {
+        // [COMPANION] Guest mode never connects to Firebase or caches status media
+        if (CompanionSessionStore.isGuestMode) return
         if (isListening) return
         isListening = true
 
@@ -209,6 +213,7 @@ object StatusEngine {
     }
 
     fun ensureStatusDownloaded(context: Context, status: StatusItem) {
+        if (CompanionSessionStore.isGuestMode) return
         val isEncrypted = !status.fileId.isNullOrBlank() && !status.cryptoKey.isNullOrBlank() && !status.cryptoIv.isNullOrBlank()
         if (status.id.isBlank() || (!isEncrypted && status.mediaUrl.isBlank())) return
 
@@ -319,6 +324,7 @@ object StatusEngine {
     }
 
     fun incrementStatusViewCount(status: StatusItem) {
+        if (CompanionSessionStore.isGuestMode) return
         if (status.id.isBlank() || status.senderId <= 0) return
         val viewRef = database.getReference(RTDB_PATH_STATUS)
             .child(status.senderId.toString())
@@ -345,6 +351,10 @@ object StatusEngine {
         status: StatusItem,
         onResult: (Boolean) -> Unit
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            onResult(false)
+            return
+        }
         val appContext = context.applicationContext
         scope.launch {
             try {
@@ -379,6 +389,10 @@ object StatusEngine {
         status: StatusItem,
         onComplete: (Boolean) -> Unit
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            onComplete(false)
+            return
+        }
         val appContext = context.applicationContext
         val currentUserId = CacheManager.getAppUserId(appContext)
         val isMomo = currentUserId.equals("Momo", ignoreCase = true)
@@ -423,6 +437,11 @@ object StatusEngine {
         onProgress: (Boolean) -> Unit,
         onComplete: (Boolean) -> Unit
     ) {
+        if (CompanionSessionStore.isGuestMode) {
+            onProgress(false)
+            onComplete(false)
+            return
+        }
         val appContext = context.applicationContext
         val currentUserId = CacheManager.getAppUserId(appContext)
         val isMomo = currentUserId.equals("Momo", ignoreCase = true)
