@@ -59,10 +59,22 @@ import com.personal.momo.UI_Screens.Call.CallManager
 import com.personal.momo.UI_Screens.Call.IncomingCallNotifier
 import com.personal.momo.UI_Screens.Call.IncomingCallView
 import com.personal.momo.UI_Screens.Chat.ChatEngine
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionClient
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionClientState
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionGuestPairingScreen
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionHostPairingOverlay
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionHostService
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.MainScreen
 import com.personal.momo.UI_Screens.MomoTheme
 import com.personal.momo.UI_Screens.Settings.cleanOldUpdateApks
+import com.personal.momo.UI_Screens.WindowScreen
 import com.personal.momo.UI_Screens.bounceClick
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
 class MainActivity : FragmentActivity() {
@@ -70,6 +82,11 @@ class MainActivity : FragmentActivity() {
     private var isLaunchedForCall = false
     private var servicesStarted = false
     private var isDeviceVerifiedState = mutableStateOf(false)
+
+    // [COMPANION] Guest session UI state
+    private var isCompanionGuestUiState = mutableStateOf(false)
+    private var activeDeviceHashValue: String = ""
+    private val companionProbeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var allowedHashesRef: DatabaseReference? = null
     private var allowedHashesListener: ValueEventListener? = null
@@ -92,26 +109,74 @@ class MainActivity : FragmentActivity() {
             killAppImmediately()
             return
         }
+        activeDeviceHashValue = currentDeviceHash
 
         val cachedHash = CacheManager.getVerifiedDeviceHash(applicationContext)
         val isCachedMatch = (cachedHash == currentDeviceHash)
         isDeviceVerifiedState.value = isCachedMatch
 
-        if (isCachedMatch) {
-            startAuthorizedServices(intent)
-        }
+        // [COMPANION] If unauthorized device has a valid 5-day Companion session, bypass Firebase and enter Guest mode
+        val hasValidGuestSession = !isCachedMatch && CompanionSessionStore.hasValidGuestSession(applicationContext)
 
-        startDeviceAuthSnapshotSync(
-            currentDeviceHash = currentDeviceHash,
-            initialIntent = intent,
-            wasInitiallyCached = isCachedMatch
-        )
+        if (hasValidGuestSession) {
+            runCatching { FirebaseAuth.getInstance().signOut() }
+            isCompanionGuestUiState.value = true
+            CompanionClient.startGuestSession(applicationContext, currentDeviceHash)
+        } else {
+            if (isCachedMatch) {
+                startAuthorizedServices(intent)
+            }
+
+            startDeviceAuthSnapshotSync(
+                currentDeviceHash = currentDeviceHash,
+                initialIntent = intent,
+                wasInitiallyCached = isCachedMatch
+            )
+        }
 
         setContent {
             MomoTheme {
                 val isDeviceVerified by isDeviceVerifiedState
+                val isCompanionGuestUi by isCompanionGuestUiState
+                val companionState by CompanionClient.connectionStateFlow.collectAsState()
 
-                if (!isDeviceVerified) {
+                if (isCompanionGuestUi) {
+                    // [COMPANION] Guest Device Mode: Pairing Code -> Connected WindowScreen -> Blank Stealth Screen when Hotspot off
+                    when (companionState) {
+                        CompanionClientState.PAIRING_INPUT -> {
+                            CompanionGuestPairingScreen(
+                                deviceHash = activeDeviceHashValue,
+                                onCancel = { finishAndRemoveTask() }
+                            )
+                        }
+                        CompanionClientState.CONNECTED -> {
+                            WindowScreen(
+                                onBack = { finish() }
+                            )
+                        }
+                        CompanionClientState.SESSION_EXPIRED -> {
+                            LaunchedEffect(Unit) {
+                                CompanionSessionStore.exitGuestMode()
+                                CompanionClient.stopGuestSession(applicationContext)
+                                isCompanionGuestUiState.value = false
+                                proceedToUnauthorizedExit(activeDeviceHashValue)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background)
+                            )
+                        }
+                        else -> {
+                            // Completely blank dark screen while waiting for Host Hotspot during 5-day window
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background)
+                            )
+                        }
+                    }
+                } else if (!isDeviceVerified) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -264,6 +329,8 @@ class MainActivity : FragmentActivity() {
                         }
                         else -> {
                             MainScreen()
+                            // [COMPANION] Shows 6-letter code dialog only when a Hotspot guest knocks
+                            CompanionHostPairingOverlay()
                         }
                     }
                 }
@@ -296,6 +363,10 @@ class MainActivity : FragmentActivity() {
         cancelVerificationTimeout()
         cancelFocusFallback()
         detachDeviceAuthListener()
+        // [COMPANION] Immediately wipe RAM chat & volatile media when Guest activity closes
+        if (CompanionSessionStore.isGuestMode || isCompanionGuestUiState.value) {
+            CompanionClient.stopGuestSession(applicationContext)
+        }
         super.onDestroy()
     }
 
@@ -304,6 +375,8 @@ class MainActivity : FragmentActivity() {
         servicesStarted = true
         CallManager.startSignalingListener(applicationContext)
         ChatEngine.startEngine(applicationContext)
+        // [COMPANION] Start lightweight local Hotspot listener service on Host device
+        CompanionHostService.startService(applicationContext)
         configureLockScreenVisibility()
         handleIncomingIntent(activeIntent)
     }
@@ -417,6 +490,22 @@ class MainActivity : FragmentActivity() {
         if (isHandlingUnauthorized) return
         isHandlingUnauthorized = true
 
+        // [COMPANION] Before killing unauthorized device, check if Host app is reachable on local Hotspot
+        companionProbeScope.launch {
+            runCatching { FirebaseAuth.getInstance().signOut() }
+            val hostFound = CompanionClient.probeHostOnHotspot(applicationContext, deviceHash)
+            withContext(Dispatchers.Main) {
+                if (hostFound) {
+                    isCompanionGuestUiState.value = true
+                    isHandlingUnauthorized = false
+                } else {
+                    proceedToUnauthorizedExit(deviceHash)
+                }
+            }
+        }
+    }
+
+    private fun proceedToUnauthorizedExit(deviceHash: String) {
         if (hasWindowFocus()) {
             copyHashAndScheduleExit(deviceHash)
         } else {
