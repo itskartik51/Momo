@@ -2,6 +2,7 @@ package com.personal.momo.FCM
 
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import com.personal.momo.UI_Screens.Call.CallManager
 import com.personal.momo.UI_Screens.Chat.ChatEngine
 import com.personal.momo.UI_Screens.Chat.ChatMessage
 import com.personal.momo.UI_Screens.Chat.ChatRepository
@@ -26,6 +27,33 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         if (data.isEmpty()) return
 
+        // 1. High-Priority Incoming / Ended Call Wake-Up Routing
+        when (data["type"]) {
+            "incoming_call" -> {
+                val caller = data["caller"] ?: return
+                val receiver = data["receiver"] ?: ""
+                val channel = data["channelName"] ?: "momo_private_voice_room"
+                val callType = data["callType"] ?: "audio"
+                val timestamp = data["timestamp"]?.toLongOrNull() ?: 0L
+
+                CallManager.onFcmIncomingCall(
+                    context = applicationContext,
+                    caller = caller,
+                    receiver = receiver,
+                    channelName = channel,
+                    timestamp = timestamp,
+                    callType = callType
+                )
+                return
+            }
+
+            "call_ended" -> {
+                CallManager.onFcmCallEnded(applicationContext)
+                return
+            }
+        }
+
+        // 2. Chat Message Push Routing
         val messageId = data["id"] ?: return
         val senderCode = data["send"]?.toIntOrNull() ?: return
         val text = data["text"] ?: ""
