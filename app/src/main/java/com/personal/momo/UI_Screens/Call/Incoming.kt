@@ -61,10 +61,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.personal.momo.MainActivity
-import com.personal.momo.R
 import com.personal.momo.UI_Screens.bounceClick
 import kotlin.math.roundToInt
 
@@ -369,6 +369,12 @@ object IncomingCallNotifier {
             if (permission != PackageManager.PERMISSION_GRANTED) return
         }
 
+        val safeCallerName = callerName.ifBlank { "Momo" }
+        val callerPerson = Person.Builder()
+            .setName(safeCallerName)
+            .setImportant(true)
+            .build()
+
         // Direct Incoming Call UI Intent (Opens IncomingCallView directly over lock screen)
         val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_INCOMING_CALL
@@ -404,22 +410,47 @@ object IncomingCallNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setContentTitle(callerName)
+        val callStyleNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+            .setContentTitle(safeCallerName)
             .setContentText("Incoming Voice Call...")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    callerPerson,
+                    declinePendingIntent,
+                    acceptPendingIntent
+                )
+            )
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(false)
             .setOngoing(true)
             .setSound(ringtoneUri)
             .setContentIntent(fullScreenPendingIntent)
             .setFullScreenIntent(fullScreenPendingIntent, true)
-            .addAction(R.mipmap.ic_launcher, "Decline", declinePendingIntent)
-            .addAction(R.mipmap.ic_launcher, "Accept", acceptPendingIntent)
             .build()
 
-        notificationManager.notify(NOTIFICATION_ID, notification)
+        try {
+            notificationManager.notify(NOTIFICATION_ID, callStyleNotification)
+        } catch (_: Throwable) {
+            val fallbackNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_phone_call)
+                .setContentTitle(safeCallerName)
+                .setContentText("Incoming Voice Call...")
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setOngoing(true)
+                .setSound(ringtoneUri)
+                .setContentIntent(fullScreenPendingIntent)
+                .setFullScreenIntent(fullScreenPendingIntent, true)
+                .addAction(0, "Decline", declinePendingIntent)
+                .addAction(0, "Accept", acceptPendingIntent)
+                .build()
+            notificationManager.notify(NOTIFICATION_ID, fallbackNotification)
+        }
     }
 
     fun cancel(context: Context) {
