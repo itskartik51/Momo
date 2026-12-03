@@ -39,8 +39,7 @@ import java.util.Locale
 
 /**
  * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, and FirestoreCallService.
- * Coordinates system-wide incoming call notifications, Foreground Call Service with Wakelock,
- * late-join WebRTC handshake, live stage feedback, and precise call logs without audio echoes.
+ * Uses Pre-Offer signaling during ringing so pickup connects in under a second.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
@@ -57,23 +56,18 @@ object CallManager {
 
     private var activeCallerCode: Int = 1
     private var isLocalCaller: Boolean = false
+    private var isCallSignalSent: Boolean = false
+    private var isSessionReadyForOffer: Boolean = false
+    private var isOfferDispatched: Boolean = false
     var connectedAtTimestamp: Long = 0L
     private var appContext: Context? = null
 
     init {
         WebRtcEngine.onLocalSdpCreated = { type, sdp ->
             if (type == "offer") {
-                connectionStage = "Connecting (Waiting Answer)..."
                 FirestoreCallService.sendSdpOffer(sdp)
             } else if (type == "answer") {
-                connectionStage = "Connecting (Network)..."
                 FirestoreCallService.sendSdpAnswer(sdp)
-            }
-        }
-
-        WebRtcEngine.onSdpError = { stage, error ->
-            if (isCallActive && !isPeerConnected) {
-                connectionStage = "SDP Error ($stage): $error"
             }
         }
 
@@ -84,17 +78,18 @@ object CallManager {
         WebRtcEngine.onIceStateChanged = { state ->
             if (isCallActive && !isPeerConnected) {
                 when (state) {
-                    PeerConnection.IceConnectionState.CHECKING -> {
-                        connectionStage = "Connecting (Network)..."
-                    }
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
-                        connectionStage = "Reconnecting Network..."
+                        connectionStage = "Reconnecting..."
                     }
-                    PeerConnection.IceConnectionState.FAILED -> {
-                        connectionStage = "Network Blocked (TURN Needed)"
+                    else -> {
+                        if (isConnecting) {
+                            connectionStage = "Connecting..."
+                        }
                     }
-                    else -> {}
                 }
+            } else if (isCallActive && isPeerConnected && state == PeerConnection.IceConnectionState.DISCONNECTED) {
+                isConnecting = true
+                connectionStage = "Reconnecting..."
             }
         }
 
@@ -122,14 +117,28 @@ object CallManager {
         }
 
         WebRtcEngine.onLatencyUpdated = { latency ->
-            latencyMs = latency
+            if (latency > 0) latencyMs = latency
         }
 
         WebRtcEngine.onConnectionFailed = {
             CallSounds.stopDialTone()
-            if (isCallActive && !isPeerConnected) {
-                connectionStage = "Network Blocked (TURN Needed)"
-            }
+        }
+    }
+
+    private fun tryDispatchPreOffer() {
+        if (isLocalCaller && isCallSignalSent && isSessionReadyForOffer && !isOfferDispatched) {
+            isOfferDispatched = true
+            FirestoreCallService.startWebRtcSignaling(
+                isCaller = true,
+                onRemoteOffer = {},
+                onRemoteAnswer = { answerSdp ->
+                    WebRtcEngine.onRemoteAnswerReceived(answerSdp)
+                },
+                onRemoteIceCandidate = { sdpMid, sdpMLineIndex, sdp ->
+                    WebRtcEngine.addRemoteIceCandidate(sdpMid, sdpMLineIndex, sdp)
+                }
+            )
+            WebRtcEngine.createAndSendOffer()
         }
     }
 
@@ -159,6 +168,7 @@ object CallManager {
                     isLocalCaller = false
                     isIncomingCall = true
 
+                    // Pre-warm WebRTC & cache Cloudflare TURN credentials while ringing
                     WebRtcEngine.preWarmAsync(context, enableVideoSupport = (callType == "video"))
 
                     IncomingCallNotifier.show(context, incomingCallerName)
@@ -169,30 +179,23 @@ object CallManager {
                     CallSounds.stopDialTone()
                     IncomingCallNotifier.cancel(context)
                     isConnecting = true
-                    connectionStage = "Connecting (Creating Offer)..."
+                    connectionStage = "Connecting..."
 
-                    WebRtcEngine.startSession(
-                        context = context,
-                        isCaller = true,
-                        callType = currentCallType,
-                        onReady = {
-                            FirestoreCallService.startWebRtcSignaling(
-                                isCaller = true,
-                                onRemoteOffer = {},
-                                onRemoteAnswer = { answerSdp ->
-                                    connectionStage = "Connecting (Network)..."
-                                    WebRtcEngine.onRemoteAnswerReceived(answerSdp)
-                                },
-                                onRemoteIceCandidate = { sdpMid, sdpMLineIndex, sdp ->
-                                    WebRtcEngine.addRemoteIceCandidate(sdpMid, sdpMLineIndex, sdp)
-                                }
-                            )
-                            WebRtcEngine.createAndSendOffer()
-                        },
-                        onError = { err ->
-                            connectionStage = "Engine Error: $err"
-                        }
-                    )
+                    if (!WebRtcEngine.hasActiveSession()) {
+                        WebRtcEngine.startSession(
+                            context = context,
+                            isCaller = true,
+                            callType = currentCallType,
+                            onReady = {
+                                isSessionReadyForOffer = true
+                                isCallSignalSent = true
+                                tryDispatchPreOffer()
+                            }
+                        )
+                    } else {
+                        tryDispatchPreOffer()
+                    }
+
                     AudioMan.refreshAndRoute(context)
                     try {
                         CallService.update(context)
@@ -239,6 +242,9 @@ object CallManager {
     ) {
         appContext = context.applicationContext
         isLocalCaller = true
+        isCallSignalSent = false
+        isSessionReadyForOffer = false
+        isOfferDispatched = false
         currentCallType = callType
         isMuted = false
         latencyMs = 120
@@ -258,21 +264,34 @@ object CallManager {
         CallSounds.startDialTone()
         CallService.start(context, partnerDisplayName)
 
+        // Prepare WebRTC PeerConnection & Offer immediately while ringing
+        WebRtcEngine.startSession(
+            context = context,
+            isCaller = true,
+            callType = callType,
+            onReady = {
+                isSessionReadyForOffer = true
+                tryDispatchPreOffer()
+            }
+        )
+
         FirestoreCallService.sendCallSignal(
             caller = myId,
             receiver = targetId,
             channelName = channelName,
             timestamp = System.currentTimeMillis(),
             callType = callType,
-            onSuccess = {},
+            onSuccess = {
+                isCallSignalSent = true
+                tryDispatchPreOffer()
+            },
             onFailure = {
                 CallSounds.stopDialTone()
                 CallService.stop(context)
+                WebRtcEngine.endSession()
                 isCallActive = false
             }
         )
-
-        WebRtcEngine.preWarmAsync(context, enableVideoSupport = (callType == "video"))
     }
 
     fun acceptIncomingCall(context: Context) {
@@ -283,9 +302,12 @@ object CallManager {
         isIncomingCall = false
         isCallActive = true
         isConnecting = true
-        connectionStage = "Connecting (Waiting Offer)..."
+        connectionStage = "Connecting..."
         isMuted = false
         latencyMs = 120
+
+        // Notify caller immediately so UI switches to Connecting without delay
+        FirestoreCallService.updateCallStatus("accepted")
 
         AudioMan.start(context, defaultToSpeaker = (currentCallType == "video"))
         WebRtcEngine.startSession(
@@ -296,7 +318,6 @@ object CallManager {
                 FirestoreCallService.startWebRtcSignaling(
                     isCaller = false,
                     onRemoteOffer = { offerSdp ->
-                        connectionStage = "Connecting (Sending Answer)..."
                         WebRtcEngine.onRemoteOfferReceived(offerSdp)
                     },
                     onRemoteAnswer = {},
@@ -304,10 +325,6 @@ object CallManager {
                         WebRtcEngine.addRemoteIceCandidate(sdpMid, sdpMLineIndex, sdp)
                     }
                 )
-                FirestoreCallService.updateCallStatus("accepted")
-            },
-            onError = { err ->
-                connectionStage = "Engine Error: $err"
             }
         )
 
