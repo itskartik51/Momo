@@ -37,6 +37,7 @@ object FirestoreCallService {
     private const val APP_COLLECTION = "App"
     private const val CALL_LOGS_DOCUMENT = "call_logs"
     private const val STALE_CALL_EXPIRY_MS = 60_000L
+    private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
 
     fun sendCallSignal(
         caller: String,
@@ -196,7 +197,8 @@ object FirestoreCallService {
                 when (status) {
                     "calling" -> {
                         val ageMs = System.currentTimeMillis() - timestamp
-                        if (receiver.equals(myUserId, ignoreCase = true) && ageMs in 0..STALE_CALL_EXPIRY_MS) {
+                        val isFreshCall = timestamp == 0L || ageMs in -CLOCK_SKEW_TOLERANCE_MS..STALE_CALL_EXPIRY_MS
+                        if (receiver.equals(myUserId, ignoreCase = true) && isFreshCall) {
                             onIncomingCall(caller, channel, timestamp, callType)
                         }
                     }
