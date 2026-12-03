@@ -55,3 +55,73 @@ exports.sendMomoPushNotification = functions.database
       return null;
     }
   });
+
+exports.sendMomoCallNotification = functions.database
+  .ref("/calls/current_call/status")
+  .onWrite(async (change, context) => {
+    const newStatus = change.after.val();
+    if (!newStatus || (newStatus !== "calling" && newStatus !== "ended")) {
+      return null;
+    }
+
+    try {
+      const parentSnap = await change.after.ref.parent.once("value");
+      const callData = parentSnap.val();
+      if (!callData || !callData.receiver) return null;
+
+      const receiverId = String(callData.receiver).trim().toLowerCase();
+      const receiverCode = receiverId === "kanu" ? "1" : receiverId === "momo" ? "2" : "";
+      if (!receiverCode) return null;
+
+      if (newStatus === "calling") {
+        const callTs = Number(callData.timestamp || 0);
+        if (callTs > 0 && Date.now() - callTs > 60000) {
+          console.log("Skipping stale call FCM trigger");
+          return null;
+        }
+      }
+
+      const tokenSnapshot = await admin
+        .database()
+        .ref(`/momo_chat/fcm_tokens/${receiverCode}`)
+        .once("value");
+
+      const fcmToken = tokenSnapshot.val();
+      if (!fcmToken || typeof fcmToken !== "string") {
+        console.log(`No valid FCM token registered for call receiver ${receiverCode}`);
+        return null;
+      }
+
+      const dataPayload =
+        newStatus === "calling"
+          ? {
+              type: "incoming_call",
+              caller: String(callData.caller || ""),
+              receiver: String(callData.receiver || ""),
+              channelName: String(callData.channelName || "momo_private_voice_room"),
+              callType: String(callData.callType || "audio"),
+              timestamp: String(callData.timestamp || Date.now())
+            }
+          : {
+              type: "call_ended",
+              caller: String(callData.caller || ""),
+              receiver: String(callData.receiver || ""),
+              timestamp: String(Date.now())
+            };
+
+      const payload = {
+        token: fcmToken,
+        data: dataPayload,
+        android: {
+          priority: "high"
+        }
+      };
+
+      const response = await admin.messaging().send(payload);
+      console.log(`FCM call (${newStatus}) dispatched successfully:`, response);
+      return response;
+    } catch (error) {
+      console.error("Error sending FCM call notification:", error);
+      return null;
+    }
+  });
