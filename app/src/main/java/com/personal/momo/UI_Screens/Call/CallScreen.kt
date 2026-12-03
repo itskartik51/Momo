@@ -163,7 +163,7 @@ fun ActiveCallScreen(
                 text = when {
                     isHoldActive -> "Call on Hold"
                     CallManager.isPeerConnected -> formatCallDuration(secondsElapsed)
-                    CallManager.isConnecting -> "Connecting..."
+                    CallManager.isConnecting -> CallManager.connectionStage.ifBlank { "Connecting..." }
                     else -> "Ringing..."
                 },
                 fontSize = 15.sp,
