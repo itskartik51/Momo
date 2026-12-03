@@ -32,13 +32,14 @@ import kotlin.math.roundToInt
 
 /**
  * Self-contained Native WebRTC Engine locked to 100% UDP-first Cloudflare TURN relay
- * with low-latency Opus framing and video-ready architecture.
+ * with 48 kHz native HD voice, adaptive bitrate, and video-ready architecture.
  */
 object WebRtcEngine {
 
     private const val CLOUDFLARE_TURN_KEY_ID = "eea024a3176def60fe1500f151b3aaf9"
     private const val CLOUDFLARE_TURN_API_TOKEN = "7aaa03027d0e5926c1803d6a9c0cdeb78b8e6bed6b086eb9d64d8f67c8990124"
     private const val TURN_CACHE_DURATION_MS = 12 * 60 * 60 * 1000L // 12 hours
+    private const val NATIVE_AUDIO_SAMPLE_RATE = 48_000
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val webrtcExecutor = Executors.newSingleThreadExecutor()
@@ -107,6 +108,8 @@ object WebRtcEngine {
             )
 
             audioDeviceModule = JavaAudioDeviceModule.builder(appContext)
+                .setInputSampleRate(NATIVE_AUDIO_SAMPLE_RATE)
+                .setOutputSampleRate(NATIVE_AUDIO_SAMPLE_RATE)
                 .setUseHardwareAcousticEchoCanceler(true)
                 .setUseHardwareNoiseSuppressor(true)
                 .createAudioDeviceModule()
@@ -249,11 +252,12 @@ object WebRtcEngine {
                 }
                 peerConnection = pc
 
+                // Rely on hardware DSP for noise/highpass to avoid metallic double-filtering & extra buffer delay
                 val audioConstraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "false"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
                 }
 
                 localAudioSource = factory.createAudioSource(audioConstraints)
@@ -262,7 +266,17 @@ object WebRtcEngine {
                 }
 
                 localAudioTrack?.let { track ->
-                    pc.addTrack(track, listOf("momo_media_stream"))
+                    val sender = pc.addTrack(track, listOf("momo_media_stream"))
+                    sender?.let { rtpSender ->
+                        try {
+                            val params = rtpSender.parameters
+                            for (encoding in params.encodings) {
+                                encoding.minBitrateBps = 12_000
+                                encoding.maxBitrateBps = 40_000
+                            }
+                            rtpSender.parameters = params
+                        } catch (_: Throwable) {}
+                    }
                 }
 
                 mainHandler.post { onReady?.invoke() }
@@ -292,7 +306,7 @@ object WebRtcEngine {
             pc.createOffer(object : SimpleSdpObserver() {
                 override fun onCreateSuccess(desc: SessionDescription?) {
                     val rawOffer = desc ?: return
-                    val tunedSdp = tuneOpusFraming(rawOffer.description)
+                    val tunedSdp = tuneOpusAudio(rawOffer.description)
                     val tunedOffer = SessionDescription(rawOffer.type, tunedSdp)
                     pc.setLocalDescription(object : SimpleSdpObserver() {
                         override fun onSetSuccess() {
@@ -335,7 +349,7 @@ object WebRtcEngine {
         pc.createAnswer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 val rawAnswer = desc ?: return
-                val tunedSdp = tuneOpusFraming(rawAnswer.description)
+                val tunedSdp = tuneOpusAudio(rawAnswer.description)
                 val tunedAnswer = SessionDescription(rawAnswer.type, tunedSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
@@ -348,37 +362,63 @@ object WebRtcEngine {
         }, constraints)
     }
 
-    private fun tuneOpusFraming(sdp: String): String {
+    /**
+     * Tunes Opus SDP parameters for 48 kHz Fullband Mono voice, 10ms low-latency framing,
+     * In-Band FEC packet-loss recovery, and zero wake-up clipping (usedtx=0).
+     */
+    private fun tuneOpusAudio(sdp: String): String {
         val lines = sdp.split("\r\n").toMutableList()
         var opusPayload: String? = null
-        for (line in lines) {
+        var rtpmapIndex = -1
+
+        for (i in lines.indices) {
+            val line = lines[i]
             if (line.startsWith("a=rtpmap:") && line.contains("opus/48000", ignoreCase = true)) {
                 opusPayload = line.removePrefix("a=rtpmap:").substringBefore(" ")
+                rtpmapIndex = i
                 break
             }
         }
-        if (opusPayload == null) return sdp
+        if (opusPayload == null || rtpmapIndex == -1) return sdp
+
+        val desiredParams = linkedMapOf(
+            "minptime" to "10",
+            "useinbandfec" to "1",
+            "usedtx" to "0",
+            "stereo" to "0",
+            "sprop-stereo" to "0",
+            "maxplaybackrate" to "48000",
+            "maxaveragebitrate" to "36000"
+        )
 
         val fmtpPrefix = "a=fmtp:$opusPayload "
-        var updated = false
+        var fmtpIndex = -1
         for (i in lines.indices) {
             if (lines[i].startsWith(fmtpPrefix)) {
-                var params = lines[i].removePrefix(fmtpPrefix)
-                if (!params.contains("minptime=")) params += ";minptime=10"
-                lines[i] = fmtpPrefix + params
-                updated = true
+                fmtpIndex = i
                 break
             }
         }
 
-        if (!updated) {
-            for (i in lines.indices) {
-                if (lines[i].startsWith("a=rtpmap:$opusPayload ")) {
-                    lines.add(i + 1, "${fmtpPrefix}minptime=10;useinbandfec=1")
-                    break
+        if (fmtpIndex != -1) {
+            val existingMap = linkedMapOf<String, String>()
+            val existingParts = lines[fmtpIndex].removePrefix(fmtpPrefix).split(";")
+            for (part in existingParts) {
+                val trimmed = part.trim()
+                if (trimmed.contains("=")) {
+                    val key = trimmed.substringBefore("=").trim()
+                    val value = trimmed.substringAfter("=").trim()
+                    existingMap[key] = value
                 }
             }
+            existingMap.putAll(desiredParams)
+            val merged = existingMap.entries.joinToString(";") { "${it.key}=${it.value}" }
+            lines[fmtpIndex] = "$fmtpPrefix$merged"
+        } else {
+            val formatted = desiredParams.entries.joinToString(";") { "${it.key}=${it.value}" }
+            lines.add(rtpmapIndex + 1, "$fmtpPrefix$formatted")
         }
+
         return lines.joinToString("\r\n")
     }
 
