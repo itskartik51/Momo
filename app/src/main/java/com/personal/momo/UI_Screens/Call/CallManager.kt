@@ -3,6 +3,8 @@ package com.personal.momo.UI_Screens.Call
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,15 +40,22 @@ import org.webrtc.PeerConnection
 import java.util.Locale
 
 /**
- * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, and FCM Wake-Up.
- * Uses Pre-Offer signaling during ringing so pickup connects in under a second.
+ * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, FCM Wake-Up,
+ * and Two-Way Voice <-> Video Switch + Minimized Floating PiP State.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
     var isIncomingCall by mutableStateOf(false)
     var isConnecting by mutableStateOf(false)
     var isPeerConnected by mutableStateOf(false)
+    var isVideoMode by mutableStateOf(false)
+    var isCallMinimized by mutableStateOf(false)
     var connectionStage by mutableStateOf("Connecting...")
+
+    // Two-Way Mode Switch States ("video" / "audio" / null)
+    var incomingModeSwitchRequest by mutableStateOf<String?>(null)
+    var isWaitingForModeSwitch by mutableStateOf(false)
+    var modeSwitchFeedbackMessage by mutableStateOf<String?>(null)
 
     var incomingCallerName by mutableStateOf("Momo")
     var currentChannelName by mutableStateOf("momo_private_voice_room")
@@ -63,6 +72,9 @@ object CallManager {
     private var lastHandledCallTimestamp: Long = 0L
     var connectedAtTimestamp: Long = 0L
     private var appContext: Context? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var feedbackClearRunnable: Runnable? = null
 
     private const val STALE_FCM_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
@@ -130,12 +142,129 @@ object CallManager {
         }
     }
 
+    private fun showTemporaryFeedback(message: String) {
+        feedbackClearRunnable?.let { mainHandler.removeCallbacks(it) }
+        modeSwitchFeedbackMessage = message
+        val runnable = Runnable {
+            modeSwitchFeedbackMessage = null
+        }
+        feedbackClearRunnable = runnable
+        mainHandler.postDelayed(runnable, 2800L)
+    }
+
+    private fun startModeSwitchObserver(context: Context) {
+        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        FirestoreCallService.startModeSwitchListener(
+            myUserId = myId,
+            onIncomingModeRequest = { _, targetMode ->
+                if (isCallActive) {
+                    isCallMinimized = false
+                    incomingModeSwitchRequest = targetMode
+                }
+            },
+            onModeSwitchResponse = { targetMode, status ->
+                if (!isCallActive) return@startModeSwitchListener
+                when (status) {
+                    "accepted" -> {
+                        isWaitingForModeSwitch = false
+                        incomingModeSwitchRequest = null
+                        if (targetMode == "video" && !isVideoMode) {
+                            applyVideoModeLocally(context, sendRenegotiationOffer = true)
+                        }
+                    }
+                    "declined" -> {
+                        isWaitingForModeSwitch = false
+                        incomingModeSwitchRequest = null
+                        showTemporaryFeedback("Video switch declined")
+                        FirestoreCallService.clearModeSwitch()
+                    }
+                    "applied" -> {
+                        isWaitingForModeSwitch = false
+                        incomingModeSwitchRequest = null
+                        if (targetMode == "audio" && isVideoMode) {
+                            applyAudioModeLocally(context, sendRenegotiationOffer = false)
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    fun requestSwitchToVideo(context: Context) {
+        if (!isCallActive || isVideoMode || isWaitingForModeSwitch) return
+        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        isWaitingForModeSwitch = true
+        FirestoreCallService.sendModeSwitchRequest(
+            requester = myId,
+            targetMode = "video",
+            status = "pending"
+        )
+    }
+
+    fun acceptIncomingVideoSwitch(context: Context) {
+        incomingModeSwitchRequest = null
+        FirestoreCallService.respondModeSwitchRequest("accepted")
+        applyVideoModeLocally(context, sendRenegotiationOffer = false)
+    }
+
+    fun declineIncomingVideoSwitch() {
+        incomingModeSwitchRequest = null
+        FirestoreCallService.respondModeSwitchRequest("declined")
+    }
+
+    fun switchToVoiceCall(context: Context) {
+        if (!isCallActive || !isVideoMode) return
+        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        incomingModeSwitchRequest = null
+        isWaitingForModeSwitch = false
+        FirestoreCallService.sendModeSwitchRequest(
+            requester = myId,
+            targetMode = "audio",
+            status = "applied"
+        )
+        applyAudioModeLocally(context, sendRenegotiationOffer = true)
+    }
+
+    private fun applyVideoModeLocally(context: Context, sendRenegotiationOffer: Boolean) {
+        val ctx = context.applicationContext
+        currentCallType = "video"
+        isVideoMode = true
+        AudioMan.setSpeakerMode(ctx, true)
+        WebRtcEngine.upgradeToVideoCall(ctx, sendRenegotiationOffer = sendRenegotiationOffer)
+        try {
+            CallService.update(ctx)
+        } catch (_: Exception) {}
+    }
+
+    private fun applyAudioModeLocally(context: Context, sendRenegotiationOffer: Boolean) {
+        val ctx = context.applicationContext
+        currentCallType = "audio"
+        isVideoMode = false
+        AudioMan.setSpeakerMode(ctx, false)
+        WebRtcEngine.downgradeToVoiceCall(sendRenegotiationOffer = sendRenegotiationOffer)
+        try {
+            CallService.update(ctx)
+        } catch (_: Exception) {}
+    }
+
+    fun minimizeCall() {
+        if (isCallActive) {
+            isCallMinimized = true
+        }
+    }
+
+    fun expandCall() {
+        isCallMinimized = false
+    }
+
     private fun tryDispatchPreOffer() {
         if (isLocalCaller && isCallSignalSent && isSessionReadyForOffer && !isOfferDispatched) {
             isOfferDispatched = true
             FirestoreCallService.startWebRtcSignaling(
                 isCaller = true,
-                onRemoteOffer = {},
+                onRemoteOffer = { offerSdp ->
+                    WebRtcEngine.onRemoteOfferReceived(offerSdp)
+                },
                 onRemoteAnswer = { answerSdp ->
                     WebRtcEngine.onRemoteAnswerReceived(answerSdp)
                 },
@@ -158,9 +287,6 @@ object CallManager {
         }
     }
 
-    /**
-     * Wakes up killed/background app when a High-Priority FCM incoming_call payload arrives.
-     */
     fun onFcmIncomingCall(
         context: Context,
         caller: String,
@@ -179,7 +305,6 @@ object CallManager {
         val isFresh = timestamp == 0L || ageMs in -CLOCK_SKEW_TOLERANCE_MS..STALE_FCM_CALL_EXPIRY_MS
         if (!isFresh) return
 
-        // Guard against duplicate ring if RTDB listener already triggered for this call
         if (isCallActive || isIncomingCall) return
         if (timestamp > 0L && timestamp == lastHandledCallTimestamp) return
         if (timestamp > 0L) lastHandledCallTimestamp = timestamp
@@ -188,24 +313,19 @@ object CallManager {
         activeCallerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
         currentChannelName = channelName
         currentCallType = callType
+        isVideoMode = (callType == "video")
+        isCallMinimized = false
         isLocalCaller = false
         isIncomingCall = true
 
-        // Pre-warm WebRTC & cache Cloudflare TURN credentials while ringing
-        WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = (callType == "video"))
-
-        // Wake screen, play ringtone, and launch full-screen IncomingCallView
+        WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = true)
         IncomingCallNotifier.show(ctx, incomingCallerName)
 
-        // Ensure RTDB signaling listener is attached in case app was woken from killed state
         if (!isSignalingListening) {
             startSignalingListener(ctx)
         }
     }
 
-    /**
-     * Dismisses incoming ring immediately if caller cancels before pickup while app was killed/backgrounded.
-     */
     fun onFcmCallEnded(context: Context) {
         val ctx = context.applicationContext
         CallSounds.releaseAll()
@@ -232,12 +352,12 @@ object CallManager {
                     activeCallerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
                     currentChannelName = channel
                     currentCallType = callType
+                    isVideoMode = (callType == "video")
+                    isCallMinimized = false
                     isLocalCaller = false
                     isIncomingCall = true
 
-                    // Pre-warm WebRTC & cache Cloudflare TURN credentials while ringing
-                    WebRtcEngine.preWarmAsync(context, enableVideoSupport = (callType == "video"))
-
+                    WebRtcEngine.preWarmAsync(context, enableVideoSupport = true)
                     IncomingCallNotifier.show(context, incomingCallerName)
                 }
             },
@@ -314,6 +434,11 @@ object CallManager {
         isSessionReadyForOffer = false
         isOfferDispatched = false
         currentCallType = callType
+        isVideoMode = (callType == "video")
+        isCallMinimized = false
+        incomingModeSwitchRequest = null
+        isWaitingForModeSwitch = false
+        modeSwitchFeedbackMessage = null
         isMuted = false
         latencyMs = 120
         currentChannelName = channelName
@@ -331,8 +456,8 @@ object CallManager {
         AudioMan.start(context, defaultToSpeaker = (callType == "video"))
         CallSounds.startDialTone()
         CallService.start(context, partnerDisplayName)
+        startModeSwitchObserver(context)
 
-        // Prepare WebRTC PeerConnection & Offer immediately while ringing
         WebRtcEngine.startSession(
             context = context,
             isCaller = true,
@@ -369,13 +494,18 @@ object CallManager {
         isLocalCaller = false
         isIncomingCall = false
         isCallActive = true
+        isCallMinimized = false
+        isVideoMode = (currentCallType == "video")
+        incomingModeSwitchRequest = null
+        isWaitingForModeSwitch = false
+        modeSwitchFeedbackMessage = null
         isConnecting = true
         connectionStage = "Connecting..."
         isMuted = false
         latencyMs = 120
 
-        // Notify caller immediately so UI switches to Connecting without delay
         FirestoreCallService.updateCallStatus("accepted")
+        startModeSwitchObserver(context)
 
         AudioMan.start(context, defaultToSpeaker = (currentCallType == "video"))
         WebRtcEngine.startSession(
@@ -388,7 +518,9 @@ object CallManager {
                     onRemoteOffer = { offerSdp ->
                         WebRtcEngine.onRemoteOfferReceived(offerSdp)
                     },
-                    onRemoteAnswer = {},
+                    onRemoteAnswer = { answerSdp ->
+                        WebRtcEngine.onRemoteAnswerReceived(answerSdp)
+                    },
                     onRemoteIceCandidate = { sdpMid, sdpMLineIndex, sdp ->
                         WebRtcEngine.addRemoteIceCandidate(sdpMid, sdpMLineIndex, sdp)
                     }
@@ -404,10 +536,13 @@ object CallManager {
         CallService.stop(context)
         CallSounds.stopIncomingRingtone()
         isIncomingCall = false
+        isVideoMode = false
+        isCallMinimized = false
 
         val cutTimestamp = System.currentTimeMillis()
         FirestoreCallService.logCall(cutTimestamp, activeCallerCode, 0)
         FirestoreCallService.stopWebRtcSignaling()
+        FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.updateCallStatus("ended")
 
         AudioMan.stop(context)
@@ -431,11 +566,17 @@ object CallManager {
         AudioMan.stop(context)
         WebRtcEngine.endSession()
         FirestoreCallService.stopWebRtcSignaling()
+        FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.updateCallStatus("ended")
 
         isCallActive = false
         isConnecting = false
         isPeerConnected = false
+        isVideoMode = false
+        isCallMinimized = false
+        incomingModeSwitchRequest = null
+        isWaitingForModeSwitch = false
+        modeSwitchFeedbackMessage = null
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
@@ -448,12 +589,18 @@ object CallManager {
         AudioMan.stop(context)
         WebRtcEngine.endSession()
         FirestoreCallService.stopWebRtcSignaling()
+        FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.updateCallStatus("ended")
 
         isCallActive = false
         isIncomingCall = false
         isConnecting = false
         isPeerConnected = false
+        isVideoMode = false
+        isCallMinimized = false
+        incomingModeSwitchRequest = null
+        isWaitingForModeSwitch = false
+        modeSwitchFeedbackMessage = null
         isMuted = false
         connectionStage = ""
         connectedAtTimestamp = 0L
@@ -467,10 +614,16 @@ object CallManager {
         AudioMan.stop(context)
         WebRtcEngine.endSession()
         FirestoreCallService.stopWebRtcSignaling()
+        FirestoreCallService.stopModeSwitchListener()
 
         isCallActive = false
         isConnecting = false
         isPeerConnected = false
+        isVideoMode = false
+        isCallMinimized = false
+        incomingModeSwitchRequest = null
+        isWaitingForModeSwitch = false
+        modeSwitchFeedbackMessage = null
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
@@ -488,7 +641,7 @@ fun CallScreen(onBack: () -> Unit) {
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
     val partnerDisplayName = if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
 
-    BackHandler(enabled = !CallManager.isIncomingCall && !CallManager.isCallActive) {
+    BackHandler(enabled = !CallManager.isIncomingCall && (!CallManager.isCallActive || CallManager.isCallMinimized)) {
         onBack()
     }
 
@@ -539,10 +692,14 @@ fun CallScreen(onBack: () -> Unit) {
                 }
             )
         }
-        CallManager.isCallActive -> {
+        CallManager.isCallActive && !CallManager.isCallMinimized -> {
             ActiveCallScreen(
                 onEndCall = {
                     CallManager.endCall(context)
+                },
+                onMinimizeCall = {
+                    CallManager.minimizeCall()
+                    onBack()
                 }
             )
         }
