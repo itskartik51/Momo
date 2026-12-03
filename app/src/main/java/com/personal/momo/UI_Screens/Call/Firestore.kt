@@ -99,8 +99,8 @@ object FirestoreCallService {
             var lastProcessedAnswer = ""
             val ansListener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
-                    val sdp = snapshot.getValue(String::class.java)?.trim().orEmpty()
-                    if (sdp.isNotEmpty() && sdp != lastProcessedAnswer) {
+                    val sdp = snapshot.getValue(String::class.java) ?: ""
+                    if (sdp.isNotBlank() && sdp != lastProcessedAnswer) {
                         lastProcessedAnswer = sdp
                         onRemoteAnswer(sdp)
                     }
@@ -113,8 +113,8 @@ object FirestoreCallService {
             var lastProcessedOffer = ""
             val offListener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
-                    val sdp = snapshot.getValue(String::class.java)?.trim().orEmpty()
-                    if (sdp.isNotEmpty() && sdp != lastProcessedOffer) {
+                    val sdp = snapshot.getValue(String::class.java) ?: ""
+                    if (sdp.isNotBlank() && sdp != lastProcessedOffer) {
                         lastProcessedOffer = sdp
                         onRemoteOffer(sdp)
                     }
