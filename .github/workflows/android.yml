@@ -5,12 +5,23 @@ on:
     branches: [ "main", "master" ]
   pull_request:
     branches: [ "main", "master" ]
+  workflow_dispatch:
+    inputs:
+      deploy_functions:
+        description: 'Deploy Firebase Cloud Functions only (skip APK build)'
+        required: true
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 permissions:
   contents: write
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.deploy_functions != 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -122,3 +133,41 @@ jobs:
         git add -f Updates/version.json Updates/Momo_Update.apk
         git commit -m "Auto-Deploy Update v$V_NAME [skip ci]" || echo "Nothing to commit"
         git push https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git HEAD:main
+
+  deploy_functions:
+    if: (github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_functions == 'true') || contains(github.event.head_commit.message, '[DEPLOY_FUNCTIONS]')
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js 22
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Install Cloud Functions Dependencies
+      run: |
+        cd functions
+        npm install
+
+    - name: Configure Firebase Project & Deploy Functions
+      env:
+        GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      run: |
+        python3 -c '
+        import json, os
+        gs = json.loads(os.environ["GOOGLE_SERVICES_JSON"])
+        project_id = gs["project_info"]["project_id"]
+        with open(".firebaserc", "w") as f:
+            json.dump({"projects": {"default": project_id}}, f)
+        if not os.path.exists("firebase.json"):
+            with open("firebase.json", "w") as f:
+                json.dump({"functions": [{"source": "functions"}]}, f)
+        '
+        echo "$FIREBASE_SERVICE_ACCOUNT" > /tmp/firebase-sa.json
+        export GOOGLE_APPLICATION_CREDENTIALS=/tmp/firebase-sa.json
+        npx --yes firebase-tools deploy --only functions --force
+        rm -f /tmp/firebase-sa.json
