@@ -121,7 +121,7 @@ fun WindowScreen(
         }
     }
 
-    BackHandler(enabled = isGuestMode || (!CallManager.isIncomingCall && !CallManager.isCallActive)) {
+    BackHandler(enabled = isGuestMode || (!CallManager.isIncomingCall && (!CallManager.isCallActive || CallManager.isCallMinimized))) {
         if (isInChatDetail) {
             isInChatDetail = false
         } else if (pagerState.currentPage != 0) {
@@ -133,7 +133,7 @@ fun WindowScreen(
         }
     }
 
-    if (!isGuestMode && (CallManager.isIncomingCall || CallManager.isCallActive)) {
+    if (!isGuestMode && (CallManager.isIncomingCall || (CallManager.isCallActive && !CallManager.isCallMinimized))) {
         CallScreen(onBack = onBack)
     } else {
         if (isInChatDetail) {
