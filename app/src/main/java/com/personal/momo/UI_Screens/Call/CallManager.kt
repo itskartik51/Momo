@@ -38,7 +38,7 @@ import org.webrtc.PeerConnection
 import java.util.Locale
 
 /**
- * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, and FirestoreCallService.
+ * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, and FCM Wake-Up.
  * Uses Pre-Offer signaling during ringing so pickup connects in under a second.
  */
 object CallManager {
@@ -59,8 +59,13 @@ object CallManager {
     private var isCallSignalSent: Boolean = false
     private var isSessionReadyForOffer: Boolean = false
     private var isOfferDispatched: Boolean = false
+    private var isSignalingListening: Boolean = false
+    private var lastHandledCallTimestamp: Long = 0L
     var connectedAtTimestamp: Long = 0L
     private var appContext: Context? = null
+
+    private const val STALE_FCM_CALL_EXPIRY_MS = 60_000L
+    private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
 
     init {
         WebRtcEngine.onLocalSdpCreated = { type, sdp ->
@@ -153,14 +158,76 @@ object CallManager {
         }
     }
 
+    /**
+     * Wakes up killed/background app when a High-Priority FCM incoming_call payload arrives.
+     */
+    fun onFcmIncomingCall(
+        context: Context,
+        caller: String,
+        receiver: String,
+        channelName: String,
+        timestamp: Long,
+        callType: String = "audio"
+    ) {
+        val ctx = context.applicationContext
+        appContext = ctx
+
+        val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
+        if (receiver.isNotBlank() && !receiver.equals(myId, ignoreCase = true)) return
+
+        val ageMs = System.currentTimeMillis() - timestamp
+        val isFresh = timestamp == 0L || ageMs in -CLOCK_SKEW_TOLERANCE_MS..STALE_FCM_CALL_EXPIRY_MS
+        if (!isFresh) return
+
+        // Guard against duplicate ring if RTDB listener already triggered for this call
+        if (isCallActive || isIncomingCall) return
+        if (timestamp > 0L && timestamp == lastHandledCallTimestamp) return
+        if (timestamp > 0L) lastHandledCallTimestamp = timestamp
+
+        incomingCallerName = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
+        activeCallerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
+        currentChannelName = channelName
+        currentCallType = callType
+        isLocalCaller = false
+        isIncomingCall = true
+
+        // Pre-warm WebRTC & cache Cloudflare TURN credentials while ringing
+        WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = (callType == "video"))
+
+        // Wake screen, play ringtone, and launch full-screen IncomingCallView
+        IncomingCallNotifier.show(ctx, incomingCallerName)
+
+        // Ensure RTDB signaling listener is attached in case app was woken from killed state
+        if (!isSignalingListening) {
+            startSignalingListener(ctx)
+        }
+    }
+
+    /**
+     * Dismisses incoming ring immediately if caller cancels before pickup while app was killed/backgrounded.
+     */
+    fun onFcmCallEnded(context: Context) {
+        val ctx = context.applicationContext
+        CallSounds.releaseAll()
+        IncomingCallNotifier.cancel(ctx)
+        CallService.stop(ctx)
+        if (isCallActive) {
+            leaveCallSilently(ctx)
+        }
+        isIncomingCall = false
+    }
+
     fun startSignalingListener(context: Context) {
         appContext = context.applicationContext
+        isSignalingListening = true
         val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
 
         FirestoreCallService.startSignalingListener(
             myUserId = myId,
-            onIncomingCall = { caller, channel, _, callType ->
-                if (!isCallActive) {
+            onIncomingCall = { caller, channel, timestamp, callType ->
+                val isDuplicate = timestamp > 0L && timestamp == lastHandledCallTimestamp
+                if (!isCallActive && !isIncomingCall && !isDuplicate) {
+                    if (timestamp > 0L) lastHandledCallTimestamp = timestamp
                     incomingCallerName = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
                     activeCallerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
                     currentChannelName = channel
@@ -231,6 +298,7 @@ object CallManager {
     }
 
     fun stopSignalingListener() {
+        isSignalingListening = false
         CallSounds.releaseAll()
         FirestoreCallService.stopSignalingListener()
     }
