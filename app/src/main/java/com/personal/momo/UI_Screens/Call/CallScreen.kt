@@ -2,6 +2,9 @@ package com.personal.momo.UI_Screens.Call
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Outline
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -82,6 +85,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -450,6 +454,7 @@ fun ActiveCallScreen(
                         videoTrack = localVideoTrack,
                         mirror = isFrontCamera,
                         isOverlay = true,
+                        cornerRadiusDp = 18.dp,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -949,6 +954,7 @@ fun FloatingCallPipOverlay(
                         videoTrack = remoteVideoTrack,
                         mirror = false,
                         isOverlay = true,
+                        cornerRadiusDp = 20.dp,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -1239,8 +1245,12 @@ private fun WebRtcVideoRenderer(
     videoTrack: VideoTrack,
     mirror: Boolean,
     isOverlay: Boolean,
+    cornerRadiusDp: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
+    val density = LocalDensity.current
+    val cornerRadiusPx = with(density) { cornerRadiusDp.toPx() }
+
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -1253,12 +1263,30 @@ private fun WebRtcVideoRenderer(
                 setEnableHardwareScaler(true)
                 setZOrderMediaOverlay(isOverlay)
                 setMirror(mirror)
+                if (cornerRadiusPx > 0f) {
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+                        }
+                    }
+                    clipToOutline = true
+                }
                 videoTrack.addSink(this)
                 tag = videoTrack
             }
         },
         update = { renderer ->
             renderer.setMirror(mirror)
+            if (cornerRadiusPx > 0f) {
+                renderer.outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+                    }
+                }
+                renderer.clipToOutline = true
+            } else {
+                renderer.clipToOutline = false
+            }
             val previousTrack = renderer.tag as? VideoTrack
             if (previousTrack != videoTrack) {
                 try {
