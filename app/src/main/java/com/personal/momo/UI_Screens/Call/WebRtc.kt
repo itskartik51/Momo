@@ -21,15 +21,17 @@ import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
  * Self-contained Native WebRTC Engine (STUN-only default, optional TURN slot, video-ready architecture).
- * Currently runs audio-only; EglBase & VideoTrack hooks are built-in for seamless future video calling.
+ * Runs heavy WebRTC factory and SDP operations on a dedicated single-thread executor so UI stays instant.
  */
 object WebRtcEngine {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val webrtcExecutor = Executors.newSingleThreadExecutor()
 
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
@@ -39,6 +41,7 @@ object WebRtcEngine {
     private var localAudioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
 
+    @Volatile
     private var isFactoryInitialized = false
     private var isRemoteDescriptionSet = false
     private var isCallerRole = false
@@ -63,6 +66,7 @@ object WebRtcEngine {
     // Signaling & State Callbacks
     var onLocalIceCandidate: ((sdpMid: String, sdpMLineIndex: Int, sdp: String) -> Unit)? = null
     var onLocalSdpCreated: ((type: String, sdp: String) -> Unit)? = null
+    var onIceStateChanged: ((state: PeerConnection.IceConnectionState) -> Unit)? = null
     var onPeerConnected: (() -> Unit)? = null
     var onPeerDisconnected: (() -> Unit)? = null
     var onLatencyUpdated: ((latencyMs: Int) -> Unit)? = null
@@ -71,11 +75,17 @@ object WebRtcEngine {
     // Future Video Call Hook (dormant during audio calls)
     var onRemoteVideoTrack: ((VideoTrack) -> Unit)? = null
 
+    fun preWarmAsync(context: Context, enableVideoSupport: Boolean = false) {
+        val appContext = context.applicationContext
+        webrtcExecutor.execute {
+            preWarmSync(appContext, enableVideoSupport)
+        }
+    }
+
     @Synchronized
-    fun preWarm(context: Context, enableVideoSupport: Boolean = false): Boolean {
+    private fun preWarmSync(appContext: Context, enableVideoSupport: Boolean = false): Boolean {
         if (isFactoryInitialized && peerConnectionFactory != null) return true
         return try {
-            val appContext = context.applicationContext
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(appContext)
                     .setEnableInternalTracer(false)
@@ -108,100 +118,117 @@ object WebRtcEngine {
 
     fun getEglBaseContext(): EglBase.Context? = eglBase?.eglBaseContext
 
-    @Synchronized
     fun startSession(
         context: Context,
         isCaller: Boolean,
-        callType: String = "audio"
-    ): Boolean {
-        endSession()
-        isCallerRole = isCaller
-        currentCallType = callType
-        isRemoteDescriptionSet = false
-        pendingRemoteCandidates.clear()
+        callType: String = "audio",
+        onReady: (() -> Unit)? = null,
+        onError: ((String) -> Unit)? = null
+    ) {
+        val appContext = context.applicationContext
+        webrtcExecutor.execute {
+            cleanupSessionInternal()
+            isCallerRole = isCaller
+            currentCallType = callType
+            isRemoteDescriptionSet = false
+            pendingRemoteCandidates.clear()
 
-        if (!preWarm(context, enableVideoSupport = (callType == "video"))) {
-            return false
-        }
-
-        val factory = peerConnectionFactory ?: return false
-
-        return try {
-            val iceServers = defaultStunServers + optionalTurnServers
-            val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-                iceTransportsType = PeerConnection.IceTransportsType.ALL
+            if (!preWarmSync(appContext, enableVideoSupport = (callType == "video"))) {
+                mainHandler.post { onError?.invoke("WebRTC Init Failed") }
+                return@execute
             }
 
-            peerConnection = factory.createPeerConnection(rtcConfig, peerObserver)
-            val pc = peerConnection ?: return false
-
-            val audioConstraints = MediaConstraints().apply {
-                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            val factory = peerConnectionFactory
+            if (factory == null) {
+                mainHandler.post { onError?.invoke("Factory Unavailable") }
+                return@execute
             }
 
-            localAudioSource = factory.createAudioSource(audioConstraints)
-            localAudioTrack = factory.createAudioTrack("momo_audio_track", localAudioSource).apply {
-                setEnabled(!isMutedState)
-            }
+            try {
+                val iceServers = defaultStunServers + optionalTurnServers
+                val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+                    sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                    continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                    iceTransportsType = PeerConnection.IceTransportsType.ALL
+                }
 
-            localAudioTrack?.let { track ->
-                pc.addTrack(track, listOf("momo_media_stream"))
-            }
+                val pc = factory.createPeerConnection(rtcConfig, peerObserver)
+                if (pc == null) {
+                    mainHandler.post { onError?.invoke("PeerConnection Failed") }
+                    return@execute
+                }
+                peerConnection = pc
 
-            true
-        } catch (_: Throwable) {
-            endSession()
-            false
+                val audioConstraints = MediaConstraints().apply {
+                    mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                }
+
+                localAudioSource = factory.createAudioSource(audioConstraints)
+                localAudioTrack = factory.createAudioTrack("momo_audio_track", localAudioSource).apply {
+                    setEnabled(!isMutedState)
+                }
+
+                localAudioTrack?.let { track ->
+                    pc.addTrack(track, listOf("momo_media_stream"))
+                }
+
+                mainHandler.post { onReady?.invoke() }
+            } catch (t: Throwable) {
+                cleanupSessionInternal()
+                mainHandler.post { onError?.invoke(t.localizedMessage ?: "Session Error") }
+            }
         }
     }
 
     fun createAndSendOffer(iceRestart: Boolean = false) {
-        val pc = peerConnection ?: return
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(
-                MediaConstraints.KeyValuePair(
-                    "OfferToReceiveVideo",
-                    if (currentCallType == "video") "true" else "false"
+        webrtcExecutor.execute {
+            val pc = peerConnection ?: return@execute
+            val constraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                mandatory.add(
+                    MediaConstraints.KeyValuePair(
+                        "OfferToReceiveVideo",
+                        if (currentCallType == "video") "true" else "false"
+                    )
                 )
-            )
-            if (iceRestart) {
-                mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+                if (iceRestart) {
+                    mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+                }
             }
-        }
 
-        pc.createOffer(object : SimpleSdpObserver() {
-            override fun onCreateSuccess(desc: SessionDescription?) {
-                val offer = desc ?: return
-                pc.setLocalDescription(object : SimpleSdpObserver() {
-                    override fun onSetSuccess() {
-                        mainHandler.post {
-                            onLocalSdpCreated?.invoke("offer", offer.description)
+            pc.createOffer(object : SimpleSdpObserver() {
+                override fun onCreateSuccess(desc: SessionDescription?) {
+                    val offer = desc ?: return
+                    pc.setLocalDescription(object : SimpleSdpObserver() {
+                        override fun onSetSuccess() {
+                            mainHandler.post {
+                                onLocalSdpCreated?.invoke("offer", offer.description)
+                            }
                         }
-                    }
-                }, offer)
-            }
-        }, constraints)
+                    }, offer)
+                }
+            }, constraints)
+        }
     }
 
     fun onRemoteOfferReceived(sdp: String) {
-        val pc = peerConnection ?: return
-        val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, sdp)
-        pc.setRemoteDescription(object : SimpleSdpObserver() {
-            override fun onSetSuccess() {
-                isRemoteDescriptionSet = true
-                drainPendingRemoteCandidates()
-                createAndSendAnswer()
-            }
-        }, remoteOffer)
+        webrtcExecutor.execute {
+            val pc = peerConnection ?: return@execute
+            val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, sdp)
+            pc.setRemoteDescription(object : SimpleSdpObserver() {
+                override fun onSetSuccess() {
+                    isRemoteDescriptionSet = true
+                    drainPendingRemoteCandidates()
+                    createAndSendAnswerInternal()
+                }
+            }, remoteOffer)
+        }
     }
 
-    private fun createAndSendAnswer() {
+    private fun createAndSendAnswerInternal() {
         val pc = peerConnection ?: return
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
@@ -228,25 +255,29 @@ object WebRtcEngine {
     }
 
     fun onRemoteAnswerReceived(sdp: String) {
-        val pc = peerConnection ?: return
-        val remoteAnswer = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-        pc.setRemoteDescription(object : SimpleSdpObserver() {
-            override fun onSetSuccess() {
-                isRemoteDescriptionSet = true
-                drainPendingRemoteCandidates()
-            }
-        }, remoteAnswer)
+        webrtcExecutor.execute {
+            val pc = peerConnection ?: return@execute
+            val remoteAnswer = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+            pc.setRemoteDescription(object : SimpleSdpObserver() {
+                override fun onSetSuccess() {
+                    isRemoteDescriptionSet = true
+                    drainPendingRemoteCandidates()
+                }
+            }, remoteAnswer)
+        }
     }
 
     fun addRemoteIceCandidate(sdpMid: String, sdpMLineIndex: Int, sdp: String) {
-        val candidate = IceCandidate(sdpMid, sdpMLineIndex, sdp)
-        val pc = peerConnection
-        if (pc != null && isRemoteDescriptionSet) {
-            try {
-                pc.addIceCandidate(candidate)
-            } catch (_: Throwable) {}
-        } else {
-            pendingRemoteCandidates.add(candidate)
+        webrtcExecutor.execute {
+            val candidate = IceCandidate(sdpMid, sdpMLineIndex, sdp)
+            val pc = peerConnection
+            if (pc != null && isRemoteDescriptionSet) {
+                try {
+                    pc.addIceCandidate(candidate)
+                } catch (_: Throwable) {}
+            } else {
+                pendingRemoteCandidates.add(candidate)
+            }
         }
     }
 
@@ -264,13 +295,20 @@ object WebRtcEngine {
 
     fun setMute(isMuted: Boolean) {
         isMutedState = isMuted
-        try {
-            localAudioTrack?.setEnabled(!isMuted)
-        } catch (_: Throwable) {}
+        webrtcExecutor.execute {
+            try {
+                localAudioTrack?.setEnabled(!isMuted)
+            } catch (_: Throwable) {}
+        }
     }
 
-    @Synchronized
     fun endSession() {
+        webrtcExecutor.execute {
+            cleanupSessionInternal()
+        }
+    }
+
+    private fun cleanupSessionInternal() {
         stopStatsPolling()
         cancelIceRestart()
         isRemoteDescriptionSet = false
@@ -299,30 +337,32 @@ object WebRtcEngine {
         stopStatsPolling()
         val runnable = object : Runnable {
             override fun run() {
-                val pc = peerConnection ?: return
-                try {
-                    pc.getStats { report ->
-                        var rttMs = 0
-                        for (stats in report.statsMap.values) {
-                            if (stats.type == "candidate-pair") {
-                                val state = stats.members["state"] as? String
-                                val nominated = stats.members["nominated"] as? Boolean ?: false
-                                if (state == "succeeded" || nominated) {
-                                    val rttSec = (stats.members["currentRoundTripTime"] as? Number)?.toDouble()
-                                    if (rttSec != null && rttSec > 0.0) {
-                                        rttMs = (rttSec * 1000.0).roundToInt().coerceAtLeast(1)
-                                        break
+                webrtcExecutor.execute {
+                    val pc = peerConnection ?: return@execute
+                    try {
+                        pc.getStats { report ->
+                            var rttMs = 0
+                            for (stats in report.statsMap.values) {
+                                if (stats.type == "candidate-pair") {
+                                    val state = stats.members["state"] as? String
+                                    val nominated = stats.members["nominated"] as? Boolean ?: false
+                                    if (state == "succeeded" || nominated) {
+                                        val rttSec = (stats.members["currentRoundTripTime"] as? Number)?.toDouble()
+                                        if (rttSec != null && rttSec > 0.0) {
+                                            rttMs = (rttSec * 1000.0).roundToInt().coerceAtLeast(1)
+                                            break
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if (rttMs > 0) {
-                            mainHandler.post {
-                                onLatencyUpdated?.invoke(rttMs)
+                            if (rttMs > 0) {
+                                mainHandler.post {
+                                    onLatencyUpdated?.invoke(rttMs)
+                                }
                             }
                         }
-                    }
-                } catch (_: Throwable) {}
+                    } catch (_: Throwable) {}
+                }
                 mainHandler.postDelayed(this, 2000L)
             }
         }
@@ -339,12 +379,10 @@ object WebRtcEngine {
         if (!isCallerRole) return
         cancelIceRestart()
         val runnable = Runnable {
-            if (peerConnection != null) {
-                createAndSendOffer(iceRestart = true)
-            }
+            createAndSendOffer(iceRestart = true)
         }
         iceRestartRunnable = runnable
-        mainHandler.postDelayed(runnable, 2500L)
+        mainHandler.postDelayed(runnable, 3000L)
     }
 
     private fun cancelIceRestart() {
@@ -361,7 +399,12 @@ object WebRtcEngine {
         }
 
         override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-            when (newState) {
+            val state = newState ?: return
+            mainHandler.post {
+                onIceStateChanged?.invoke(state)
+            }
+
+            when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
                 PeerConnection.IceConnectionState.COMPLETED -> {
                     cancelIceRestart()
@@ -374,18 +417,32 @@ object WebRtcEngine {
                     scheduleIceRestartIfCaller()
                 }
                 PeerConnection.IceConnectionState.FAILED -> {
-                    if (isCallerRole) {
-                        scheduleIceRestartIfCaller()
-                    } else {
-                        mainHandler.post {
-                            onConnectionFailed?.invoke()
-                        }
+                    mainHandler.post {
+                        onConnectionFailed?.invoke()
                     }
                 }
                 PeerConnection.IceConnectionState.CLOSED -> {
                     stopStatsPolling()
                     mainHandler.post {
                         onPeerDisconnected?.invoke()
+                    }
+                }
+                else -> {}
+            }
+        }
+
+        override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
+            when (newState) {
+                PeerConnection.PeerConnectionState.CONNECTED -> {
+                    cancelIceRestart()
+                    startStatsPolling()
+                    mainHandler.post {
+                        onPeerConnected?.invoke()
+                    }
+                }
+                PeerConnection.PeerConnectionState.FAILED -> {
+                    mainHandler.post {
+                        onConnectionFailed?.invoke()
                     }
                 }
                 else -> {}
