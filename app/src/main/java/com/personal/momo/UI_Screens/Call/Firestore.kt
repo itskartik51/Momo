@@ -18,14 +18,14 @@ data class CallLogItem(
 
 /**
  * Hybrid Signaling & Logging Architecture:
- * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes & WebRTC SDP/ICE exchange.
+ * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes,
+ *   bidirectional WebRTC SDP/ICE renegotiation, and live Voice <-> Video switch negotiation.
  * - Firestore: Document 'App/call_logs' storing call records as timestamp -> [callerCode, durationSeconds].
  */
 object FirestoreCallService {
     private val firestore: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
     private val rtdb: FirebaseDatabase by lazy { FirebaseDatabase.getInstance() }
 
-    // Persistent WebSocket node for microsecond call signaling
     private val signalRef by lazy { rtdb.getReference("calls/current_call") }
     private var signalListener: ValueEventListener? = null
 
@@ -33,6 +33,10 @@ object FirestoreCallService {
     private var answerListener: ValueEventListener? = null
     private var remoteCandidatesListener: ChildEventListener? = null
     private var remoteCandidatesNodeName: String? = null
+    private var modeSwitchListener: ValueEventListener? = null
+
+    private var lastSentOfferSdp: String = ""
+    private var lastSentAnswerSdp: String = ""
 
     private const val APP_COLLECTION = "App"
     private const val CALL_LOGS_DOCUMENT = "call_logs"
@@ -48,6 +52,9 @@ object FirestoreCallService {
         onSuccess: () -> Unit = {},
         onFailure: (Exception) -> Unit = {}
     ) {
+        lastSentOfferSdp = ""
+        lastSentAnswerSdp = ""
+
         val payload = hashMapOf<String, Any>(
             "caller" to caller,
             "receiver" to receiver,
@@ -70,10 +77,12 @@ object FirestoreCallService {
     }
 
     fun sendSdpOffer(sdp: String) {
+        lastSentOfferSdp = sdp
         signalRef.child("offer").setValue(sdp)
     }
 
     fun sendSdpAnswer(sdp: String) {
+        lastSentAnswerSdp = sdp
         signalRef.child("answer").setValue(sdp)
     }
 
@@ -87,6 +96,66 @@ object FirestoreCallService {
         signalRef.child(node).push().setValue(candidateMap)
     }
 
+    fun sendModeSwitchRequest(requester: String, targetMode: String, status: String = "pending") {
+        val payload = hashMapOf<String, Any>(
+            "requester" to requester,
+            "targetMode" to targetMode,
+            "status" to status,
+            "timestamp" to System.currentTimeMillis()
+        )
+        signalRef.child("modeSwitch").setValue(payload)
+    }
+
+    fun respondModeSwitchRequest(status: String) {
+        signalRef.child("modeSwitch").child("status").setValue(status)
+    }
+
+    fun clearModeSwitch() {
+        signalRef.child("modeSwitch").removeValue()
+    }
+
+    fun startModeSwitchListener(
+        myUserId: String,
+        onIncomingModeRequest: (requester: String, targetMode: String) -> Unit,
+        onModeSwitchResponse: (targetMode: String, status: String) -> Unit
+    ) {
+        stopModeSwitchListener()
+        var lastHandledKey = ""
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!snapshot.exists()) return
+                val requester = snapshot.child("requester").getValue(String::class.java) ?: ""
+                val targetMode = snapshot.child("targetMode").getValue(String::class.java) ?: ""
+                val status = snapshot.child("status").getValue(String::class.java) ?: ""
+                val ts = snapshot.child("timestamp").getValue(Long::class.java) ?: 0L
+
+                val dedupKey = "$requester\vert{}$targetMode|$status\vert{}$ts"
+                if (dedupKey == lastHandledKey) return
+                lastHandledKey = dedupKey
+
+                if (!requester.equals(myUserId, ignoreCase = true) && status == "pending") {
+                    onIncomingModeRequest(requester, targetMode)
+                } else if (status == "accepted" || status == "declined" || status == "applied") {
+                    onModeSwitchResponse(targetMode, status)
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) {}
+        }
+
+        modeSwitchListener = listener
+        signalRef.child("modeSwitch").addValueEventListener(listener)
+    }
+
+    fun stopModeSwitchListener() {
+        modeSwitchListener?.let { signalRef.child("modeSwitch").removeEventListener(it) }
+        modeSwitchListener = null
+    }
+
+    /**
+     * Bidirectional SDP & ICE signaling so either party can initiate mid-call Video/Audio renegotiation.
+     */
     fun startWebRtcSignaling(
         isCaller: Boolean,
         onRemoteOffer: (String) -> Unit,
@@ -95,35 +164,33 @@ object FirestoreCallService {
     ) {
         stopWebRtcSignaling()
 
-        if (isCaller) {
-            var lastProcessedAnswer = ""
-            val ansListener = object : ValueEventListener {
-                override fun onDataChange(snapshot: DataSnapshot) {
-                    val sdp = snapshot.getValue(String::class.java) ?: ""
-                    if (sdp.isNotBlank() && sdp != lastProcessedAnswer) {
-                        lastProcessedAnswer = sdp
-                        onRemoteAnswer(sdp)
-                    }
+        var lastProcessedOffer = ""
+        val offListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val sdp = snapshot.getValue(String::class.java) ?: ""
+                if (sdp.isNotBlank() && sdp != lastSentOfferSdp && sdp != lastProcessedOffer) {
+                    lastProcessedOffer = sdp
+                    onRemoteOffer(sdp)
                 }
-                override fun onCancelled(error: DatabaseError) {}
             }
-            answerListener = ansListener
-            signalRef.child("answer").addValueEventListener(ansListener)
-        } else {
-            var lastProcessedOffer = ""
-            val offListener = object : ValueEventListener {
-                override fun onDataChange(snapshot: DataSnapshot) {
-                    val sdp = snapshot.getValue(String::class.java) ?: ""
-                    if (sdp.isNotBlank() && sdp != lastProcessedOffer) {
-                        lastProcessedOffer = sdp
-                        onRemoteOffer(sdp)
-                    }
-                }
-                override fun onCancelled(error: DatabaseError) {}
-            }
-            offerListener = offListener
-            signalRef.child("offer").addValueEventListener(offListener)
+            override fun onCancelled(error: DatabaseError) {}
         }
+        offerListener = offListener
+        signalRef.child("offer").addValueEventListener(offListener)
+
+        var lastProcessedAnswer = ""
+        val ansListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val sdp = snapshot.getValue(String::class.java) ?: ""
+                if (sdp.isNotBlank() && sdp != lastSentAnswerSdp && sdp != lastProcessedAnswer) {
+                    lastProcessedAnswer = sdp
+                    onRemoteAnswer(sdp)
+                }
+            }
+            override fun onCancelled(error: DatabaseError) {}
+        }
+        answerListener = ansListener
+        signalRef.child("answer").addValueEventListener(ansListener)
 
         val remoteNode = if (isCaller) "calleeCandidates" else "callerCandidates"
         remoteCandidatesNodeName = remoteNode
@@ -161,10 +228,13 @@ object FirestoreCallService {
     }
 
     fun clearWebRtcPayload() {
+        lastSentOfferSdp = ""
+        lastSentAnswerSdp = ""
         signalRef.child("offer").removeValue()
         signalRef.child("answer").removeValue()
         signalRef.child("callerCandidates").removeValue()
         signalRef.child("calleeCandidates").removeValue()
+        signalRef.child("modeSwitch").removeValue()
     }
 
     fun startSignalingListener(
@@ -224,18 +294,13 @@ object FirestoreCallService {
 
     fun stopSignalingListener() {
         stopWebRtcSignaling()
+        stopModeSwitchListener()
         signalListener?.let {
             signalRef.removeEventListener(it)
             signalListener = null
         }
     }
 
-    /**
-     * Saves call record into Firestore:
-     * Collection: "App" -> Document: "call_logs"
-     * Format: "timestamp" : [callerCode, durationSeconds]
-     * Uses SetOptions.merge() so existing logs are never overwritten.
-     */
     fun logCall(timestamp: Long, callerCode: Int, durationSeconds: Int) {
         val key = timestamp.toString()
         val entryData = mapOf(
@@ -247,10 +312,6 @@ object FirestoreCallService {
             .set(entryData, SetOptions.merge())
     }
 
-    /**
-     * Observes 'App/call_logs' document in real-time, parses array fields,
-     * and sorts items in descending order (latest calls on top).
-     */
     fun observeCallLogs(onLogsUpdated: (List<CallLogItem>) -> Unit): ListenerRegistration {
         return firestore.collection(APP_COLLECTION)
             .document(CALL_LOGS_DOCUMENT)
