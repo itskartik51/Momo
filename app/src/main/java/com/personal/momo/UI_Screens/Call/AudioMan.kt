@@ -19,13 +19,11 @@ enum class CallAudioDevice {
 }
 
 /**
- * Dedicated Hardware Audio Controller for Momo VoIP.
+ * Dedicated Hardware Audio Controller for Momo VoIP (Native WebRTC).
  * Strictly enforces hardware priority:
  * 1. Wired Earphones (Highest Priority - 3.5mm Jack & Type-C Audio)
  * 2. Bluetooth Headset (Active when Wired is not present)
- * 3. Normal Mode (Earpiece by default, toggled to Speaker only on explicit user click)
- *
- * Synchronized with AgoraCallEngine to prevent auto-reverting back to earpiece after 1 second.
+ * 3. Normal Mode (Earpiece by default for voice, Speaker by default for future video)
  */
 object AudioMan {
     var currentDevice by mutableStateOf(CallAudioDevice.EARPIECE)
@@ -39,12 +37,12 @@ object AudioMan {
     private var debounceRunnable: Runnable? = null
     private var retryRunnable: Runnable? = null
 
-    fun start(context: Context) {
+    fun start(context: Context, defaultToSpeaker: Boolean = false) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         } catch (_: Exception) {}
-        isSpeakerManuallySelected = false
+        isSpeakerManuallySelected = defaultToSpeaker
 
         registerCallback(context)
         refreshAndRoute(context)
@@ -54,7 +52,6 @@ object AudioMan {
         unregisterCallback(context)
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         try {
-            AgoraCallEngine.setSpeakerphone(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
             }
@@ -194,8 +191,6 @@ object AudioMan {
         currentDevice = CallAudioDevice.WIRED
         isSpeakerOn = false
 
-        AgoraCallEngine.setSpeakerphone(false)
-
         try {
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = false
@@ -240,8 +235,6 @@ object AudioMan {
         currentDevice = CallAudioDevice.BLUETOOTH
         isSpeakerOn = false
 
-        AgoraCallEngine.setSpeakerphone(false)
-
         try {
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = false
@@ -284,8 +277,6 @@ object AudioMan {
         currentDevice = CallAudioDevice.SPEAKER
         isSpeakerOn = true
 
-        AgoraCallEngine.setSpeakerphone(true)
-
         try {
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = true
@@ -312,8 +303,6 @@ object AudioMan {
     private fun routeToEarpiece(audioManager: AudioManager) {
         currentDevice = CallAudioDevice.EARPIECE
         isSpeakerOn = false
-
-        AgoraCallEngine.setSpeakerphone(false)
 
         try {
             @Suppress("DEPRECATION")
