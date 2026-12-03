@@ -77,7 +77,7 @@ fun ActiveCallScreen(
     val latency = CallManager.latencyMs
     val dotColor by animateColorAsState(
         targetValue = when {
-            latency <= 150 -> Color(0xFF4CAF50)
+            latency <= 180 -> Color(0xFF4CAF50)
             latency <= 350 -> Color(0xFFFFC107)
             else -> Color(0xFFF44336)
         },
