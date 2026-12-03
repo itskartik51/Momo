@@ -3,6 +3,9 @@ package com.personal.momo.UI_Screens.Call
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -10,6 +13,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -20,9 +25,13 @@ import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoCapturer
+import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.CopyOnWriteArrayList
@@ -33,8 +42,8 @@ import kotlin.math.roundToInt
 /**
  * Self-contained Native WebRTC Engine:
  * - 100% Pure UDP Cloudflare TURN first (TCP fallback only if UDP is blocked)
- * - DSCP Voice QoS Priority + 20ms framing & 10-26 kbps adaptive bitrate to prevent weak-signal bufferbloat
- * - 48 kHz native hardware HD voice with In-Band FEC and video-ready architecture
+ * - DSCP Voice QoS Priority + 20ms framing & 10-26 kbps adaptive audio bitrate
+ * - Seamless mid-call Voice <-> Video track attachment with RTCP lip-sync
  */
 object WebRtcEngine {
 
@@ -62,6 +71,17 @@ object WebRtcEngine {
     private var peerConnection: PeerConnection? = null
     private var localAudioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+
+    private var videoCapturer: VideoCapturer? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var localVideoSource: VideoSource? = null
+    private var localVideoSender: RtpSender? = null
+
+    // Reactive Compose Video Tracks for Live Renderers
+    var localVideoTrackState by mutableStateOf<VideoTrack?>(null)
+    var remoteVideoTrackState by mutableStateOf<VideoTrack?>(null)
+    var isFrontCameraState by mutableStateOf(true)
+    var isCameraEnabledState by mutableStateOf(true)
 
     @Volatile
     private var isFactoryInitialized = false
@@ -91,21 +111,18 @@ object WebRtcEngine {
     var onLatencyUpdated: ((latencyMs: Int) -> Unit)? = null
     var onConnectionFailed: (() -> Unit)? = null
 
-    // Future Video Call Hook (dormant during audio calls)
-    var onRemoteVideoTrack: ((VideoTrack) -> Unit)? = null
-
     fun hasActiveSession(): Boolean = peerConnection != null
 
-    fun preWarmAsync(context: Context, enableVideoSupport: Boolean = false) {
+    fun preWarmAsync(context: Context, enableVideoSupport: Boolean = true) {
         val appContext = context.applicationContext
         webrtcExecutor.execute {
-            preWarmSync(appContext, enableVideoSupport)
+            preWarmSync(appContext)
             ensureTurnServersCachedSync()
         }
     }
 
     @Synchronized
-    private fun preWarmSync(appContext: Context, enableVideoSupport: Boolean = false): Boolean {
+    private fun preWarmSync(appContext: Context): Boolean {
         if (isFactoryInitialized && peerConnectionFactory != null) return true
         return try {
             PeerConnectionFactory.initialize(
@@ -121,16 +138,13 @@ object WebRtcEngine {
                 .setUseHardwareNoiseSuppressor(true)
                 .createAudioDeviceModule()
 
+            val egl = EglBase.create()
+            eglBase = egl
+
             val factoryBuilder = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(audioDeviceModule)
-
-            if (enableVideoSupport) {
-                val egl = EglBase.create()
-                eglBase = egl
-                factoryBuilder
-                    .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
-                    .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
-            }
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
 
             peerConnectionFactory = factoryBuilder.createPeerConnectionFactory()
             isFactoryInitialized = true
@@ -239,7 +253,7 @@ object WebRtcEngine {
             isTcpFallbackActivated = false
             pendingRemoteCandidates.clear()
 
-            if (!preWarmSync(appContext, enableVideoSupport = (callType == "video"))) {
+            if (!preWarmSync(appContext)) {
                 mainHandler.post { onError?.invoke("Init Failed") }
                 return@execute
             }
@@ -266,7 +280,6 @@ object WebRtcEngine {
                 }
                 peerConnection = pc
 
-                // Rely on hardware DSP for noise/highpass to avoid metallic double-filtering & extra buffer delay
                 val audioConstraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
@@ -293,6 +306,10 @@ object WebRtcEngine {
                     }
                 }
 
+                if (callType == "video") {
+                    attachLocalVideoInternal(appContext, factory, pc)
+                }
+
                 mainHandler.post { onReady?.invoke() }
             } catch (t: Throwable) {
                 cleanupSessionInternal()
@@ -301,45 +318,199 @@ object WebRtcEngine {
         }
     }
 
+    /**
+     * Dynamically upgrades an active voice call to video with lip-sync and renegotiation.
+     */
+    fun upgradeToVideoCall(context: Context, sendRenegotiationOffer: Boolean) {
+        val appContext = context.applicationContext
+        currentCallType = "video"
+        webrtcExecutor.execute {
+            val factory = peerConnectionFactory ?: return@execute
+            val pc = peerConnection ?: return@execute
+            if (localVideoTrackState == null) {
+                attachLocalVideoInternal(appContext, factory, pc)
+            }
+            if (sendRenegotiationOffer) {
+                createAndSendOfferInternal(pc, iceRestart = false)
+            }
+        }
+    }
+
+    /**
+     * Cleanly stops camera capture and downgrades back to voice-only mode without dropping audio.
+     */
+    fun downgradeToVoiceCall(sendRenegotiationOffer: Boolean) {
+        currentCallType = "audio"
+        webrtcExecutor.execute {
+            val pc = peerConnection
+            cleanupLocalVideoInternal(pc)
+            mainHandler.post {
+                remoteVideoTrackState = null
+            }
+            if (pc != null && sendRenegotiationOffer) {
+                createAndSendOfferInternal(pc, iceRestart = false)
+            }
+        }
+    }
+
+    private fun attachLocalVideoInternal(
+        appContext: Context,
+        factory: PeerConnectionFactory,
+        pc: PeerConnection
+    ) {
+        val eglContext = eglBase?.eglBaseContext ?: return
+        try {
+            val enumerator = Camera2Enumerator(appContext)
+            val deviceNames = enumerator.deviceNames
+            val frontCam = deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+            val chosenCam = frontCam ?: deviceNames.firstOrNull() ?: return
+            val isFront = enumerator.isFrontFacing(chosenCam)
+
+            val capturer = enumerator.createCapturer(chosenCam, null) ?: return
+            val texHelper = SurfaceTextureHelper.create("MomoVideoCapture", eglContext)
+            val vSource = factory.createVideoSource(capturer.isScreencast)
+            capturer.initialize(texHelper, appContext, vSource.capturerObserver)
+            capturer.startCapture(640, 480, 24)
+
+            val vTrack = factory.createVideoTrack("momo_video_track", vSource).apply {
+                setEnabled(true)
+            }
+
+            val sender = pc.addTrack(vTrack, listOf("momo_media_stream"))
+            sender?.let { rtpSender ->
+                try {
+                    val params = rtpSender.parameters
+                    for (encoding in params.encodings) {
+                        encoding.minBitrateBps = 150_000
+                        encoding.maxBitrateBps = 850_000
+                        encoding.maxFramerate = 24
+                    }
+                    rtpSender.parameters = params
+                } catch (_: Throwable) {}
+            }
+
+            videoCapturer = capturer
+            surfaceTextureHelper = texHelper
+            localVideoSource = vSource
+            localVideoSender = sender
+
+            mainHandler.post {
+                isFrontCameraState = isFront
+                isCameraEnabledState = true
+                localVideoTrackState = vTrack
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun cleanupLocalVideoInternal(pc: PeerConnection?) {
+        try {
+            localVideoSender?.let { sender ->
+                pc?.removeTrack(sender)
+            }
+        } catch (_: Throwable) {}
+        localVideoSender = null
+
+        val trackToDispose = localVideoTrackState
+        mainHandler.post {
+            localVideoTrackState = null
+            isCameraEnabledState = true
+        }
+        try {
+            trackToDispose?.setEnabled(false)
+            trackToDispose?.dispose()
+        } catch (_: Throwable) {}
+
+        try {
+            videoCapturer?.stopCapture()
+        } catch (_: Throwable) {}
+        try {
+            videoCapturer?.dispose()
+        } catch (_: Throwable) {}
+        videoCapturer = null
+
+        try {
+            localVideoSource?.dispose()
+        } catch (_: Throwable) {}
+        localVideoSource = null
+
+        try {
+            surfaceTextureHelper?.dispose()
+        } catch (_: Throwable) {}
+        surfaceTextureHelper = null
+    }
+
+    fun flipCamera() {
+        webrtcExecutor.execute {
+            val camCapturer = videoCapturer as? CameraVideoCapturer ?: return@execute
+            try {
+                camCapturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                    override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                        mainHandler.post {
+                            isFrontCameraState = isFrontCamera
+                        }
+                    }
+
+                    override fun onCameraSwitchError(errorDescription: String?) {}
+                })
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        isCameraEnabledState = enabled
+        webrtcExecutor.execute {
+            try {
+                localVideoTrackState?.setEnabled(enabled)
+            } catch (_: Throwable) {}
+        }
+    }
+
     fun createAndSendOffer(iceRestart: Boolean = false) {
         webrtcExecutor.execute {
             val pc = peerConnection ?: return@execute
-            val constraints = MediaConstraints().apply {
-                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-                mandatory.add(
-                    MediaConstraints.KeyValuePair(
-                        "OfferToReceiveVideo",
-                        if (currentCallType == "video") "true" else "false"
-                    )
-                )
-                if (iceRestart) {
-                    mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
-                }
-            }
-
-            pc.createOffer(object : SimpleSdpObserver() {
-                override fun onCreateSuccess(desc: SessionDescription?) {
-                    val rawOffer = desc ?: return
-                    val tunedSdp = tuneOpusAudio(rawOffer.description)
-                    val tunedOffer = SessionDescription(rawOffer.type, tunedSdp)
-                    pc.setLocalDescription(object : SimpleSdpObserver() {
-                        override fun onSetSuccess() {
-                            if (!iceRestart) {
-                                scheduleTcpFallbackIfUdpBlocked()
-                            }
-                            mainHandler.post {
-                                onLocalSdpCreated?.invoke("offer", tunedOffer.description)
-                            }
-                        }
-                    }, tunedOffer)
-                }
-            }, constraints)
+            createAndSendOfferInternal(pc, iceRestart)
         }
+    }
+
+    private fun createAndSendOfferInternal(pc: PeerConnection, iceRestart: Boolean) {
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+            mandatory.add(
+                MediaConstraints.KeyValuePair(
+                    "OfferToReceiveVideo",
+                    if (currentCallType == "video") "true" else "false"
+                )
+            )
+            if (iceRestart) {
+                mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            }
+        }
+
+        pc.createOffer(object : SimpleSdpObserver() {
+            override fun onCreateSuccess(desc: SessionDescription?) {
+                val rawOffer = desc ?: return
+                val tunedSdp = tuneOpusAudio(rawOffer.description)
+                val tunedOffer = SessionDescription(rawOffer.type, tunedSdp)
+                pc.setLocalDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() {
+                        if (!iceRestart && !isConnectedOnce) {
+                            scheduleTcpFallbackIfUdpBlocked()
+                        }
+                        mainHandler.post {
+                            onLocalSdpCreated?.invoke("offer", tunedOffer.description)
+                        }
+                    }
+                }, tunedOffer)
+            }
+        }, constraints)
     }
 
     fun onRemoteOfferReceived(sdp: String) {
         webrtcExecutor.execute {
             val pc = peerConnection ?: return@execute
+            if (sdp.contains("m=video", ignoreCase = true) && currentCallType != "video") {
+                currentCallType = "video"
+            }
             val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, sdp)
             pc.setRemoteDescription(object : SimpleSdpObserver() {
                 override fun onSetSuccess() {
@@ -370,7 +541,9 @@ object WebRtcEngine {
                 val tunedAnswer = SessionDescription(rawAnswer.type, tunedSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        scheduleTcpFallbackIfUdpBlocked()
+                        if (!isConnectedOnce) {
+                            scheduleTcpFallbackIfUdpBlocked()
+                        }
                         mainHandler.post {
                             onLocalSdpCreated?.invoke("answer", tunedAnswer.description)
                         }
@@ -380,9 +553,6 @@ object WebRtcEngine {
         }, constraints)
     }
 
-    /**
-     * Activates TCP TURN fallback ONLY when UDP is strictly blocked or fails initial connection.
-     */
     private fun scheduleTcpFallbackIfUdpBlocked() {
         if (isConnectedOnce || isTcpFallbackActivated || cachedTcpTurnServers.isEmpty()) return
         cancelTcpFallback()
@@ -409,17 +579,13 @@ object WebRtcEngine {
                 val combinedServers = cachedUdpTurnServers + cachedTcpTurnServers
                 pc.setConfiguration(buildRtcConfig(combinedServers))
                 if (isCallerRole) {
-                    createAndSendOffer(iceRestart = true)
+                    createAndSendOfferInternal(pc, iceRestart = true)
                 }
             } catch (_: Throwable) {}
         }
         return true
     }
 
-    /**
-     * Tunes Opus SDP parameters for 48 kHz Fullband Mono voice, 20ms framing (50 pkt/s to prevent
-     * weak-signal uplink bufferbloat), 26 kbps max bitrate, In-Band FEC, and zero wake-up clipping.
-     */
     private fun tuneOpusAudio(sdp: String): String {
         val lines = sdp.split("\r\n").toMutableList()
         var opusPayload: String? = null
@@ -539,6 +705,11 @@ object WebRtcEngine {
         isTcpFallbackActivated = false
         pendingRemoteCandidates.clear()
         isMutedState = false
+
+        cleanupLocalVideoInternal(peerConnection)
+        mainHandler.post {
+            remoteVideoTrackState = null
+        }
 
         try {
             localAudioTrack?.setEnabled(false)
@@ -686,7 +857,18 @@ object WebRtcEngine {
             val track = transceiver?.receiver?.track()
             if (track is VideoTrack) {
                 mainHandler.post {
-                    onRemoteVideoTrack?.invoke(track)
+                    remoteVideoTrackState = track
+                }
+            }
+        }
+
+        override fun onRemoveTrack(receiver: RtpReceiver?) {
+            val track = receiver?.track()
+            if (track is VideoTrack) {
+                mainHandler.post {
+                    if (remoteVideoTrackState == track) {
+                        remoteVideoTrackState = null
+                    }
                 }
             }
         }
