@@ -130,7 +130,7 @@ object FirestoreCallService {
                 val status = snapshot.child("status").getValue(String::class.java) ?: ""
                 val ts = snapshot.child("timestamp").getValue(Long::class.java) ?: 0L
 
-                val dedupKey = "$requester\vert{}$targetMode|$status\vert{}$ts"
+                val dedupKey = "${requester}_${targetMode}_${status}_${ts}"
                 if (dedupKey == lastHandledKey) return
                 lastHandledKey = dedupKey
 
