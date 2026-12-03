@@ -66,17 +66,6 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.10"
     }
-
-    packaging {
-        jniLibs {
-            excludes += listOf(
-                "**/libagora_lip_sync_extension.so",
-                "**/libagora_spatial_audio_extension.so",
-                "**/libagora_ai_noise_suppression_extension.so",
-                "**/libagora_audio_beauty_extension.so"
-            )
-        }
-    }
 }
 
 dependencies {
@@ -112,8 +101,8 @@ dependencies {
     // Airbnb Lottie for Jetpack Compose
     implementation("com.airbnb.android:lottie-compose:6.4.0")
 
-    // Agora Voice SDK for Realtime Calling (16 KB page size compatible)
-    implementation("io.agora.rtc:voice-sdk:4.5.1")
+    // Native WebRTC (16 KB page size compatible, Voice + Future Video Ready)
+    implementation("io.getstream:stream-webrtc-android:1.3.8")
 
     // AndroidX Media3 Suite
     implementation("androidx.media3:media3-transformer:1.3.1")
