@@ -31,8 +31,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
- * Self-contained Native WebRTC Engine locked to 100% UDP-first Cloudflare TURN relay
- * with 48 kHz native HD voice, adaptive bitrate, and video-ready architecture.
+ * Self-contained Native WebRTC Engine:
+ * - 100% Pure UDP Cloudflare TURN first (TCP fallback only if UDP is blocked)
+ * - DSCP Voice QoS Priority + 20ms framing & 10-26 kbps adaptive bitrate to prevent weak-signal bufferbloat
+ * - 48 kHz native hardware HD voice with In-Band FEC and video-ready architecture
  */
 object WebRtcEngine {
 
@@ -40,6 +42,7 @@ object WebRtcEngine {
     private const val CLOUDFLARE_TURN_API_TOKEN = "7aaa03027d0e5926c1803d6a9c0cdeb78b8e6bed6b086eb9d64d8f67c8990124"
     private const val TURN_CACHE_DURATION_MS = 12 * 60 * 60 * 1000L // 12 hours
     private const val NATIVE_AUDIO_SAMPLE_RATE = 48_000
+    private const val UDP_BLOCK_FALLBACK_TIMEOUT_MS = 4_500L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val webrtcExecutor = Executors.newSingleThreadExecutor()
@@ -65,15 +68,19 @@ object WebRtcEngine {
     private var isRemoteDescriptionSet = false
     private var isCallerRole = false
     private var isMutedState = false
+    private var isConnectedOnce = false
+    private var isTcpFallbackActivated = false
     private var currentCallType: String = "audio"
 
-    private var cachedTurnServers: List<PeerConnection.IceServer> = emptyList()
+    private var cachedUdpTurnServers: List<PeerConnection.IceServer> = emptyList()
+    private var cachedTcpTurnServers: List<PeerConnection.IceServer> = emptyList()
     private var turnCacheExpiryMs: Long = 0L
 
     private val pendingRemoteCandidates = CopyOnWriteArrayList<IceCandidate>()
 
     private var statsRunnable: Runnable? = null
     private var iceRestartRunnable: Runnable? = null
+    private var tcpFallbackRunnable: Runnable? = null
 
     // Signaling & State Callbacks
     var onLocalIceCandidate: ((sdpMid: String, sdpMLineIndex: Int, sdp: String) -> Unit)? = null
@@ -93,7 +100,7 @@ object WebRtcEngine {
         val appContext = context.applicationContext
         webrtcExecutor.execute {
             preWarmSync(appContext, enableVideoSupport)
-            getTurnServersSync()
+            ensureTurnServersCachedSync()
         }
     }
 
@@ -133,13 +140,13 @@ object WebRtcEngine {
         }
     }
 
-    private fun getTurnServersSync(): List<PeerConnection.IceServer> {
+    private fun ensureTurnServersCachedSync() {
         val now = System.currentTimeMillis()
-        if (cachedTurnServers.isNotEmpty() && now < turnCacheExpiryMs) {
-            return cachedTurnServers
+        if ((cachedUdpTurnServers.isNotEmpty() || cachedTcpTurnServers.isNotEmpty()) && now < turnCacheExpiryMs) {
+            return
         }
 
-        return try {
+        try {
             val url = "https://rtc.live.cloudflare.com/v1/turn/keys/$CLOUDFLARE_TURN_KEY_ID/credentials/generate-ice-servers"
             val requestBody = """{"ttl":86400}""".toRequestBody("application/json; charset=utf-8".toMediaType())
             val request = Request.Builder()
@@ -151,12 +158,10 @@ object WebRtcEngine {
 
             httpClient.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful || bodyStr.isBlank()) {
-                    return cachedTurnServers
-                }
+                if (!response.isSuccessful || bodyStr.isBlank()) return
 
                 val root = JSONObject(bodyStr)
-                val serversArray = root.optJSONArray("iceServers") ?: return cachedTurnServers
+                val serversArray = root.optJSONArray("iceServers") ?: return
                 val udpTurnServers = mutableListOf<PeerConnection.IceServer>()
                 val tcpFallbackServers = mutableListOf<PeerConnection.IceServer>()
 
@@ -195,15 +200,23 @@ object WebRtcEngine {
                     }
                 }
 
-                val combined = udpTurnServers + tcpFallbackServers
-                if (combined.isNotEmpty()) {
-                    cachedTurnServers = combined
+                if (udpTurnServers.isNotEmpty() || tcpFallbackServers.isNotEmpty()) {
+                    cachedUdpTurnServers = udpTurnServers
+                    cachedTcpTurnServers = tcpFallbackServers
                     turnCacheExpiryMs = now + TURN_CACHE_DURATION_MS
                 }
-                cachedTurnServers
             }
-        } catch (_: Throwable) {
-            cachedTurnServers
+        } catch (_: Throwable) {}
+    }
+
+    private fun buildRtcConfig(iceServers: List<PeerConnection.IceServer>): PeerConnection.RTCConfiguration {
+        return PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            enableDscp = true
         }
     }
 
@@ -222,6 +235,8 @@ object WebRtcEngine {
             isCallerRole = isCaller
             currentCallType = callType
             isRemoteDescriptionSet = false
+            isConnectedOnce = false
+            isTcpFallbackActivated = false
             pendingRemoteCandidates.clear()
 
             if (!preWarmSync(appContext, enableVideoSupport = (callType == "video"))) {
@@ -236,16 +251,15 @@ object WebRtcEngine {
             }
 
             try {
-                val turnServers = getTurnServersSync()
-                val rtcConfig = PeerConnection.RTCConfiguration(turnServers).apply {
-                    sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                    continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-                    iceTransportsType = PeerConnection.IceTransportsType.RELAY
-                    bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-                    rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+                ensureTurnServersCachedSync()
+                val initialServers = if (cachedUdpTurnServers.isNotEmpty()) {
+                    cachedUdpTurnServers
+                } else {
+                    isTcpFallbackActivated = true
+                    cachedTcpTurnServers
                 }
 
-                val pc = factory.createPeerConnection(rtcConfig, peerObserver)
+                val pc = factory.createPeerConnection(buildRtcConfig(initialServers), peerObserver)
                 if (pc == null) {
                     mainHandler.post { onError?.invoke("PeerConnection Failed") }
                     return@execute
@@ -271,8 +285,8 @@ object WebRtcEngine {
                         try {
                             val params = rtpSender.parameters
                             for (encoding in params.encodings) {
-                                encoding.minBitrateBps = 12_000
-                                encoding.maxBitrateBps = 40_000
+                                encoding.minBitrateBps = 10_000
+                                encoding.maxBitrateBps = 26_000
                             }
                             rtpSender.parameters = params
                         } catch (_: Throwable) {}
@@ -310,6 +324,9 @@ object WebRtcEngine {
                     val tunedOffer = SessionDescription(rawOffer.type, tunedSdp)
                     pc.setLocalDescription(object : SimpleSdpObserver() {
                         override fun onSetSuccess() {
+                            if (!iceRestart) {
+                                scheduleTcpFallbackIfUdpBlocked()
+                            }
                             mainHandler.post {
                                 onLocalSdpCreated?.invoke("offer", tunedOffer.description)
                             }
@@ -353,6 +370,7 @@ object WebRtcEngine {
                 val tunedAnswer = SessionDescription(rawAnswer.type, tunedSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
+                        scheduleTcpFallbackIfUdpBlocked()
                         mainHandler.post {
                             onLocalSdpCreated?.invoke("answer", tunedAnswer.description)
                         }
@@ -363,8 +381,44 @@ object WebRtcEngine {
     }
 
     /**
-     * Tunes Opus SDP parameters for 48 kHz Fullband Mono voice, 10ms low-latency framing,
-     * In-Band FEC packet-loss recovery, and zero wake-up clipping (usedtx=0).
+     * Activates TCP TURN fallback ONLY when UDP is strictly blocked or fails initial connection.
+     */
+    private fun scheduleTcpFallbackIfUdpBlocked() {
+        if (isConnectedOnce || isTcpFallbackActivated || cachedTcpTurnServers.isEmpty()) return
+        cancelTcpFallback()
+        val runnable = Runnable {
+            activateTcpFallbackInternal()
+        }
+        tcpFallbackRunnable = runnable
+        mainHandler.postDelayed(runnable, UDP_BLOCK_FALLBACK_TIMEOUT_MS)
+    }
+
+    private fun cancelTcpFallback() {
+        tcpFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        tcpFallbackRunnable = null
+    }
+
+    private fun activateTcpFallbackInternal(): Boolean {
+        if (isConnectedOnce || isTcpFallbackActivated || cachedTcpTurnServers.isEmpty()) return false
+        isTcpFallbackActivated = true
+        cancelTcpFallback()
+
+        webrtcExecutor.execute {
+            val pc = peerConnection ?: return@execute
+            try {
+                val combinedServers = cachedUdpTurnServers + cachedTcpTurnServers
+                pc.setConfiguration(buildRtcConfig(combinedServers))
+                if (isCallerRole) {
+                    createAndSendOffer(iceRestart = true)
+                }
+            } catch (_: Throwable) {}
+        }
+        return true
+    }
+
+    /**
+     * Tunes Opus SDP parameters for 48 kHz Fullband Mono voice, 20ms framing (50 pkt/s to prevent
+     * weak-signal uplink bufferbloat), 26 kbps max bitrate, In-Band FEC, and zero wake-up clipping.
      */
     private fun tuneOpusAudio(sdp: String): String {
         val lines = sdp.split("\r\n").toMutableList()
@@ -382,13 +436,13 @@ object WebRtcEngine {
         if (opusPayload == null || rtpmapIndex == -1) return sdp
 
         val desiredParams = linkedMapOf(
-            "minptime" to "10",
+            "minptime" to "20",
             "useinbandfec" to "1",
             "usedtx" to "0",
             "stereo" to "0",
             "sprop-stereo" to "0",
             "maxplaybackrate" to "48000",
-            "maxaveragebitrate" to "36000"
+            "maxaveragebitrate" to "26000"
         )
 
         val fmtpPrefix = "a=fmtp:$opusPayload "
@@ -479,7 +533,10 @@ object WebRtcEngine {
     private fun cleanupSessionInternal() {
         stopStatsPolling()
         cancelIceRestart()
+        cancelTcpFallback()
         isRemoteDescriptionSet = false
+        isConnectedOnce = false
+        isTcpFallbackActivated = false
         pendingRemoteCandidates.clear()
         isMutedState = false
 
@@ -575,6 +632,8 @@ object WebRtcEngine {
             when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
                 PeerConnection.IceConnectionState.COMPLETED -> {
+                    isConnectedOnce = true
+                    cancelTcpFallback()
                     cancelIceRestart()
                     startStatsPolling()
                     mainHandler.post {
@@ -585,8 +644,10 @@ object WebRtcEngine {
                     scheduleIceRestartIfCaller()
                 }
                 PeerConnection.IceConnectionState.FAILED -> {
-                    mainHandler.post {
-                        onConnectionFailed?.invoke()
+                    if (!activateTcpFallbackInternal()) {
+                        mainHandler.post {
+                            onConnectionFailed?.invoke()
+                        }
                     }
                 }
                 PeerConnection.IceConnectionState.CLOSED -> {
@@ -602,6 +663,8 @@ object WebRtcEngine {
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
+                    isConnectedOnce = true
+                    cancelTcpFallback()
                     cancelIceRestart()
                     startStatsPolling()
                     mainHandler.post {
@@ -609,8 +672,10 @@ object WebRtcEngine {
                     }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> {
-                    mainHandler.post {
-                        onConnectionFailed?.invoke()
+                    if (!activateTcpFallbackInternal()) {
+                        mainHandler.post {
+                            onConnectionFailed?.invoke()
+                        }
                     }
                 }
                 else -> {}
