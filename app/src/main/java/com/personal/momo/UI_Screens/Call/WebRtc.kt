@@ -31,8 +31,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
- * Self-contained Native WebRTC Engine with Cloudflare TURN relay support & video-ready architecture.
- * Runs heavy WebRTC factory, TURN credential fetch, and SDP operations on a single background thread.
+ * Self-contained Native WebRTC Engine locked to 100% UDP-first Cloudflare TURN relay
+ * with low-latency Opus framing and video-ready architecture.
  */
 object WebRtcEngine {
 
@@ -45,9 +45,9 @@ object WebRtcEngine {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
             .build()
     }
 
@@ -74,17 +74,9 @@ object WebRtcEngine {
     private var statsRunnable: Runnable? = null
     private var iceRestartRunnable: Runnable? = null
 
-    private val defaultStunServers: List<PeerConnection.IceServer> = listOf(
-        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
-    )
-
     // Signaling & State Callbacks
     var onLocalIceCandidate: ((sdpMid: String, sdpMLineIndex: Int, sdp: String) -> Unit)? = null
     var onLocalSdpCreated: ((type: String, sdp: String) -> Unit)? = null
-    var onSdpError: ((stage: String, error: String) -> Unit)? = null
     var onIceStateChanged: ((state: PeerConnection.IceConnectionState) -> Unit)? = null
     var onPeerConnected: (() -> Unit)? = null
     var onPeerDisconnected: (() -> Unit)? = null
@@ -93,6 +85,8 @@ object WebRtcEngine {
 
     // Future Video Call Hook (dormant during audio calls)
     var onRemoteVideoTrack: ((VideoTrack) -> Unit)? = null
+
+    fun hasActiveSession(): Boolean = peerConnection != null
 
     fun preWarmAsync(context: Context, enableVideoSupport: Boolean = false) {
         val appContext = context.applicationContext
@@ -160,28 +154,47 @@ object WebRtcEngine {
 
                 val root = JSONObject(bodyStr)
                 val serversArray = root.optJSONArray("iceServers") ?: return cachedTurnServers
-                val parsed = mutableListOf<PeerConnection.IceServer>()
+                val udpTurnServers = mutableListOf<PeerConnection.IceServer>()
+                val tcpFallbackServers = mutableListOf<PeerConnection.IceServer>()
 
                 for (i in 0 until serversArray.length()) {
                     val item = serversArray.optJSONObject(i) ?: continue
                     val urlsArray = item.optJSONArray("urls") ?: continue
-                    val urls = mutableListOf<String>()
-                    for (j in 0 until urlsArray.length()) {
-                        val u = urlsArray.optString(j)
-                        if (u.isNotBlank()) urls.add(u)
-                    }
-                    if (urls.isEmpty()) continue
-
                     val username = item.optString("username", "")
                     val credential = item.optString("credential", "")
-                    val builder = PeerConnection.IceServer.builder(urls)
-                    if (username.isNotBlank()) builder.setUsername(username)
-                    if (credential.isNotBlank()) builder.setPassword(credential)
-                    parsed.add(builder.createIceServer())
+
+                    val udpUrls = mutableListOf<String>()
+                    val tcpUrls = mutableListOf<String>()
+
+                    for (j in 0 until urlsArray.length()) {
+                        val u = urlsArray.optString(j)
+                        if (u.startsWith("turn:") || u.startsWith("turns:")) {
+                            if (u.contains("transport=udp", ignoreCase = true)) {
+                                udpUrls.add(u)
+                            } else {
+                                tcpUrls.add(u)
+                            }
+                        }
+                    }
+
+                    if (udpUrls.isNotEmpty()) {
+                        val builder = PeerConnection.IceServer.builder(udpUrls)
+                        if (username.isNotBlank()) builder.setUsername(username)
+                        if (credential.isNotBlank()) builder.setPassword(credential)
+                        udpTurnServers.add(builder.createIceServer())
+                    }
+
+                    if (tcpUrls.isNotEmpty()) {
+                        val builder = PeerConnection.IceServer.builder(tcpUrls)
+                        if (username.isNotBlank()) builder.setUsername(username)
+                        if (credential.isNotBlank()) builder.setPassword(credential)
+                        tcpFallbackServers.add(builder.createIceServer())
+                    }
                 }
 
-                if (parsed.isNotEmpty()) {
-                    cachedTurnServers = parsed
+                val combined = udpTurnServers + tcpFallbackServers
+                if (combined.isNotEmpty()) {
+                    cachedTurnServers = combined
                     turnCacheExpiryMs = now + TURN_CACHE_DURATION_MS
                 }
                 cachedTurnServers
@@ -209,7 +222,7 @@ object WebRtcEngine {
             pendingRemoteCandidates.clear()
 
             if (!preWarmSync(appContext, enableVideoSupport = (callType == "video"))) {
-                mainHandler.post { onError?.invoke("WebRTC Init Failed") }
+                mainHandler.post { onError?.invoke("Init Failed") }
                 return@execute
             }
 
@@ -221,11 +234,12 @@ object WebRtcEngine {
 
             try {
                 val turnServers = getTurnServersSync()
-                val iceServers = defaultStunServers + turnServers
-                val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+                val rtcConfig = PeerConnection.RTCConfiguration(turnServers).apply {
                     sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                     continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-                    iceTransportsType = PeerConnection.IceTransportsType.ALL
+                    iceTransportsType = PeerConnection.IceTransportsType.RELAY
+                    bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                    rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
                 }
 
                 val pc = factory.createPeerConnection(rtcConfig, peerObserver)
@@ -277,26 +291,16 @@ object WebRtcEngine {
 
             pc.createOffer(object : SimpleSdpObserver() {
                 override fun onCreateSuccess(desc: SessionDescription?) {
-                    val offer = desc ?: return
+                    val rawOffer = desc ?: return
+                    val tunedSdp = tuneOpusFraming(rawOffer.description)
+                    val tunedOffer = SessionDescription(rawOffer.type, tunedSdp)
                     pc.setLocalDescription(object : SimpleSdpObserver() {
                         override fun onSetSuccess() {
                             mainHandler.post {
-                                onLocalSdpCreated?.invoke("offer", offer.description)
+                                onLocalSdpCreated?.invoke("offer", tunedOffer.description)
                             }
                         }
-
-                        override fun onSetFailure(error: String?) {
-                            mainHandler.post {
-                                onSdpError?.invoke("SetOffer", error ?: "Failed")
-                            }
-                        }
-                    }, offer)
-                }
-
-                override fun onCreateFailure(error: String?) {
-                    mainHandler.post {
-                        onSdpError?.invoke("CreateOffer", error ?: "Failed")
-                    }
+                    }, tunedOffer)
                 }
             }, constraints)
         }
@@ -311,12 +315,6 @@ object WebRtcEngine {
                     isRemoteDescriptionSet = true
                     drainPendingRemoteCandidates()
                     createAndSendAnswerInternal()
-                }
-
-                override fun onSetFailure(error: String?) {
-                    mainHandler.post {
-                        onSdpError?.invoke("RemoteOffer", error ?: "Failed")
-                    }
                 }
             }, remoteOffer)
         }
@@ -336,28 +334,52 @@ object WebRtcEngine {
 
         pc.createAnswer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
-                val answer = desc ?: return
+                val rawAnswer = desc ?: return
+                val tunedSdp = tuneOpusFraming(rawAnswer.description)
+                val tunedAnswer = SessionDescription(rawAnswer.type, tunedSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
                         mainHandler.post {
-                            onLocalSdpCreated?.invoke("answer", answer.description)
+                            onLocalSdpCreated?.invoke("answer", tunedAnswer.description)
                         }
                     }
-
-                    override fun onSetFailure(error: String?) {
-                        mainHandler.post {
-                            onSdpError?.invoke("SetAnswer", error ?: "Failed")
-                        }
-                    }
-                }, answer)
-            }
-
-            override fun onCreateFailure(error: String?) {
-                mainHandler.post {
-                    onSdpError?.invoke("CreateAnswer", error ?: "Failed")
-                }
+                }, tunedAnswer)
             }
         }, constraints)
+    }
+
+    private fun tuneOpusFraming(sdp: String): String {
+        val lines = sdp.split("\r\n").toMutableList()
+        var opusPayload: String? = null
+        for (line in lines) {
+            if (line.startsWith("a=rtpmap:") && line.contains("opus/48000", ignoreCase = true)) {
+                opusPayload = line.removePrefix("a=rtpmap:").substringBefore(" ")
+                break
+            }
+        }
+        if (opusPayload == null) return sdp
+
+        val fmtpPrefix = "a=fmtp:$opusPayload "
+        var updated = false
+        for (i in lines.indices) {
+            if (lines[i].startsWith(fmtpPrefix)) {
+                var params = lines[i].removePrefix(fmtpPrefix)
+                if (!params.contains("minptime=")) params += ";minptime=10"
+                lines[i] = fmtpPrefix + params
+                updated = true
+                break
+            }
+        }
+
+        if (!updated) {
+            for (i in lines.indices) {
+                if (lines[i].startsWith("a=rtpmap:$opusPayload ")) {
+                    lines.add(i + 1, "${fmtpPrefix}minptime=10;useinbandfec=1")
+                    break
+                }
+            }
+        }
+        return lines.joinToString("\r\n")
     }
 
     fun onRemoteAnswerReceived(sdp: String) {
@@ -368,12 +390,6 @@ object WebRtcEngine {
                 override fun onSetSuccess() {
                     isRemoteDescriptionSet = true
                     drainPendingRemoteCandidates()
-                }
-
-                override fun onSetFailure(error: String?) {
-                    mainHandler.post {
-                        onSdpError?.invoke("RemoteAnswer", error ?: "Failed")
-                    }
                 }
             }, remoteAnswer)
         }
@@ -462,7 +478,7 @@ object WebRtcEngine {
                                         val rttSec = (stats.members["currentRoundTripTime"] as? Number)?.toDouble()
                                         if (rttSec != null && rttSec > 0.0) {
                                             rttMs = (rttSec * 1000.0).roundToInt().coerceAtLeast(1)
-                                            break
+                                            if (nominated) break
                                         }
                                     }
                                 }
@@ -475,11 +491,11 @@ object WebRtcEngine {
                         }
                     } catch (_: Throwable) {}
                 }
-                mainHandler.postDelayed(this, 2000L)
+                mainHandler.postDelayed(this, 1500L)
             }
         }
         statsRunnable = runnable
-        mainHandler.postDelayed(runnable, 1500L)
+        mainHandler.postDelayed(runnable, 500L)
     }
 
     private fun stopStatsPolling() {
