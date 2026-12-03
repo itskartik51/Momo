@@ -3,6 +3,11 @@ package com.personal.momo.UI_Screens.Call
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -22,16 +27,29 @@ import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
- * Self-contained Native WebRTC Engine (STUN-only default, optional TURN slot, video-ready architecture).
- * Runs heavy WebRTC factory and SDP operations on a dedicated single-thread executor so UI stays instant.
+ * Self-contained Native WebRTC Engine with Cloudflare TURN relay support & video-ready architecture.
+ * Runs heavy WebRTC factory, TURN credential fetch, and SDP operations on a single background thread.
  */
 object WebRtcEngine {
 
+    private const val CLOUDFLARE_TURN_KEY_ID = "eea024a3176def60fe1500f151b3aaf9"
+    private const val CLOUDFLARE_TURN_API_TOKEN = "7aaa03027d0e5926c1803d6a9c0cdeb78b8e6bed6b086eb9d64d8f67c8990124"
+    private const val TURN_CACHE_DURATION_MS = 12 * 60 * 60 * 1000L // 12 hours
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val webrtcExecutor = Executors.newSingleThreadExecutor()
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
 
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
@@ -48,13 +66,13 @@ object WebRtcEngine {
     private var isMutedState = false
     private var currentCallType: String = "audio"
 
+    private var cachedTurnServers: List<PeerConnection.IceServer> = emptyList()
+    private var turnCacheExpiryMs: Long = 0L
+
     private val pendingRemoteCandidates = CopyOnWriteArrayList<IceCandidate>()
 
     private var statsRunnable: Runnable? = null
     private var iceRestartRunnable: Runnable? = null
-
-    // Optional TURN config slot (left empty for STUN-only zero-account operation)
-    private val optionalTurnServers: List<PeerConnection.IceServer> = emptyList()
 
     private val defaultStunServers: List<PeerConnection.IceServer> = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
@@ -80,6 +98,7 @@ object WebRtcEngine {
         val appContext = context.applicationContext
         webrtcExecutor.execute {
             preWarmSync(appContext, enableVideoSupport)
+            getTurnServersSync()
         }
     }
 
@@ -117,6 +136,61 @@ object WebRtcEngine {
         }
     }
 
+    private fun getTurnServersSync(): List<PeerConnection.IceServer> {
+        val now = System.currentTimeMillis()
+        if (cachedTurnServers.isNotEmpty() && now < turnCacheExpiryMs) {
+            return cachedTurnServers
+        }
+
+        return try {
+            val url = "https://rtc.live.cloudflare.com/v1/turn/keys/$CLOUDFLARE_TURN_KEY_ID/credentials/generate-ice-servers"
+            val requestBody = """{"ttl":86400}""".toRequestBody("application/json; charset=utf-8".toMediaType())
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer $CLOUDFLARE_TURN_API_TOKEN")
+                .addHeader("Content-Type", "application/json")
+                .post(requestBody)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful || bodyStr.isBlank()) {
+                    return cachedTurnServers
+                }
+
+                val root = JSONObject(bodyStr)
+                val serversArray = root.optJSONArray("iceServers") ?: return cachedTurnServers
+                val parsed = mutableListOf<PeerConnection.IceServer>()
+
+                for (i in 0 until serversArray.length()) {
+                    val item = serversArray.optJSONObject(i) ?: continue
+                    val urlsArray = item.optJSONArray("urls") ?: continue
+                    val urls = mutableListOf<String>()
+                    for (j in 0 until urlsArray.length()) {
+                        val u = urlsArray.optString(j)
+                        if (u.isNotBlank()) urls.add(u)
+                    }
+                    if (urls.isEmpty()) continue
+
+                    val username = item.optString("username", "")
+                    val credential = item.optString("credential", "")
+                    val builder = PeerConnection.IceServer.builder(urls)
+                    if (username.isNotBlank()) builder.setUsername(username)
+                    if (credential.isNotBlank()) builder.setPassword(credential)
+                    parsed.add(builder.createIceServer())
+                }
+
+                if (parsed.isNotEmpty()) {
+                    cachedTurnServers = parsed
+                    turnCacheExpiryMs = now + TURN_CACHE_DURATION_MS
+                }
+                cachedTurnServers
+            }
+        } catch (_: Throwable) {
+            cachedTurnServers
+        }
+    }
+
     fun getEglBaseContext(): EglBase.Context? = eglBase?.eglBaseContext
 
     fun startSession(
@@ -146,7 +220,8 @@ object WebRtcEngine {
             }
 
             try {
-                val iceServers = defaultStunServers + optionalTurnServers
+                val turnServers = getTurnServersSync()
+                val iceServers = defaultStunServers + turnServers
                 val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                     sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                     continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
