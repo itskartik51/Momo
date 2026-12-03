@@ -37,9 +37,9 @@ import com.personal.momo.Cache.CacheManager
 import java.util.Locale
 
 /**
- * Pure Coordinator: Connects UI, AudioMan, AgoraCallEngine, and FirestoreCallService.
+ * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, and FirestoreCallService.
  * Coordinates system-wide incoming call notifications, Foreground Call Service with Wakelock,
- * late-join architecture, and precise call logs without audio echoes.
+ * late-join WebRTC handshake, and precise call logs without audio echoes.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
@@ -49,48 +49,62 @@ object CallManager {
 
     var incomingCallerName by mutableStateOf("Momo")
     var currentChannelName by mutableStateOf("momo_private_voice_room")
+    var currentCallType by mutableStateOf("audio")
     var latencyMs by mutableIntStateOf(0)
     var isMuted by mutableStateOf(false)
 
     private var activeCallerCode: Int = 1
+    private var isLocalCaller: Boolean = false
     var connectedAtTimestamp: Long = 0L
     private var appContext: Context? = null
 
     init {
-        AgoraCallEngine.onJoinSuccess = { _, _ -> }
-
-        AgoraCallEngine.onPeerJoined = {
-            isConnecting = false
-            isPeerConnected = true
-            if (connectedAtTimestamp == 0L) {
-                connectedAtTimestamp = System.currentTimeMillis()
-            }
-            CallSounds.stopDialTone()
-            FirestoreCallService.updateCallStatus("connected")
-            appContext?.let {
-                AudioMan.refreshAndRoute(it)
-                try {
-                    CallService.update(it)
-                } catch (_: Exception) {}
+        WebRtcEngine.onLocalSdpCreated = { type, sdp ->
+            if (type == "offer") {
+                FirestoreCallService.sendSdpOffer(sdp)
+            } else if (type == "answer") {
+                FirestoreCallService.sendSdpAnswer(sdp)
             }
         }
 
-        AgoraCallEngine.onPeerOffline = { _, _ ->
+        WebRtcEngine.onLocalIceCandidate = { sdpMid, sdpMLineIndex, sdp ->
+            FirestoreCallService.sendIceCandidate(isLocalCaller, sdpMid, sdpMLineIndex, sdp)
+        }
+
+        WebRtcEngine.onPeerConnected = {
+            if (isCallActive) {
+                isConnecting = false
+                isPeerConnected = true
+                if (connectedAtTimestamp == 0L) {
+                    connectedAtTimestamp = System.currentTimeMillis()
+                }
+                CallSounds.stopDialTone()
+                FirestoreCallService.updateCallStatus("connected")
+                appContext?.let {
+                    AudioMan.refreshAndRoute(it)
+                    try {
+                        CallService.update(it)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
+        WebRtcEngine.onPeerDisconnected = {
             isPeerConnected = false
         }
 
-        AgoraCallEngine.onLatencyUpdated = { latency ->
+        WebRtcEngine.onLatencyUpdated = { latency ->
             latencyMs = latency
         }
 
-        AgoraCallEngine.onConnectionFailed = {
+        WebRtcEngine.onConnectionFailed = {
             CallSounds.stopDialTone()
         }
     }
 
     fun toggleMute(context: Context? = null) {
         isMuted = !isMuted
-        AgoraCallEngine.setMute(isMuted)
+        WebRtcEngine.setMute(isMuted)
         val ctx = context ?: appContext
         ctx?.let {
             try {
@@ -105,26 +119,49 @@ object CallManager {
 
         FirestoreCallService.startSignalingListener(
             myUserId = myId,
-            onIncomingCall = { caller, channel, _ ->
+            onIncomingCall = { caller, channel, _, callType ->
                 if (!isCallActive) {
                     incomingCallerName = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
                     activeCallerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
                     currentChannelName = channel
+                    currentCallType = callType
+                    isLocalCaller = false
                     isIncomingCall = true
 
-                    AgoraCallEngine.preWarm(context)
+                    WebRtcEngine.preWarm(context, enableVideoSupport = (callType == "video"))
 
                     IncomingCallNotifier.show(context, incomingCallerName)
                 }
             },
             onCallAccepted = {
-                CallSounds.stopDialTone()
-                IncomingCallNotifier.cancel(context)
-                isConnecting = true
-                AgoraCallEngine.joinRoom(currentChannelName)
-                try {
-                    CallService.update(context)
-                } catch (_: Exception) {}
+                if (isCallActive && isLocalCaller) {
+                    CallSounds.stopDialTone()
+                    IncomingCallNotifier.cancel(context)
+                    isConnecting = true
+
+                    val started = WebRtcEngine.startSession(
+                        context = context,
+                        isCaller = true,
+                        callType = currentCallType
+                    )
+                    if (started) {
+                        FirestoreCallService.startWebRtcSignaling(
+                            isCaller = true,
+                            onRemoteOffer = {},
+                            onRemoteAnswer = { answerSdp ->
+                                WebRtcEngine.onRemoteAnswerReceived(answerSdp)
+                            },
+                            onRemoteIceCandidate = { sdpMid, sdpMLineIndex, sdp ->
+                                WebRtcEngine.addRemoteIceCandidate(sdpMid, sdpMLineIndex, sdp)
+                            }
+                        )
+                        WebRtcEngine.createAndSendOffer()
+                    }
+                    AudioMan.refreshAndRoute(context)
+                    try {
+                        CallService.update(context)
+                    } catch (_: Exception) {}
+                }
             },
             onCallConnected = {
                 CallSounds.releaseAll()
@@ -158,9 +195,15 @@ object CallManager {
         FirestoreCallService.stopSignalingListener()
     }
 
-    fun startCall(context: Context, channelName: String = "momo_private_voice_room") {
+    fun startCall(
+        context: Context,
+        channelName: String = "momo_private_voice_room",
+        callType: String = "audio"
+    ) {
         appContext = context.applicationContext
-        AgoraCallEngine.preWarm(context)
+        WebRtcEngine.preWarm(context, enableVideoSupport = (callType == "video"))
+        isLocalCaller = true
+        currentCallType = callType
         isMuted = false
         latencyMs = 120
         currentChannelName = channelName
@@ -174,7 +217,7 @@ object CallManager {
         val partnerDisplayName = if (myId == "kanu") "Momo" else "Kanu"
         activeCallerCode = if (myId == "kanu") 1 else 2
 
-        AudioMan.start(context)
+        AudioMan.start(context, defaultToSpeaker = (callType == "video"))
         CallSounds.startDialTone()
 
         CallService.start(context, partnerDisplayName)
@@ -184,6 +227,7 @@ object CallManager {
             receiver = targetId,
             channelName = channelName,
             timestamp = System.currentTimeMillis(),
+            callType = callType,
             onSuccess = {},
             onFailure = {
                 CallSounds.stopDialTone()
@@ -196,14 +240,31 @@ object CallManager {
         appContext = context.applicationContext
         IncomingCallNotifier.cancel(context)
         CallSounds.stopIncomingRingtone()
+        isLocalCaller = false
         isIncomingCall = false
         isCallActive = true
         isConnecting = true
         isMuted = false
         latencyMs = 120
 
-        AudioMan.start(context)
-        AgoraCallEngine.joinRoom(currentChannelName)
+        AudioMan.start(context, defaultToSpeaker = (currentCallType == "video"))
+        val started = WebRtcEngine.startSession(
+            context = context,
+            isCaller = false,
+            callType = currentCallType
+        )
+        if (started) {
+            FirestoreCallService.startWebRtcSignaling(
+                isCaller = false,
+                onRemoteOffer = { offerSdp ->
+                    WebRtcEngine.onRemoteOfferReceived(offerSdp)
+                },
+                onRemoteAnswer = {},
+                onRemoteIceCandidate = { sdpMid, sdpMLineIndex, sdp ->
+                    WebRtcEngine.addRemoteIceCandidate(sdpMid, sdpMLineIndex, sdp)
+                }
+            )
+        }
         FirestoreCallService.updateCallStatus("accepted")
 
         CallService.start(context, incomingCallerName)
@@ -217,10 +278,11 @@ object CallManager {
 
         val cutTimestamp = System.currentTimeMillis()
         FirestoreCallService.logCall(cutTimestamp, activeCallerCode, 0)
+        FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.updateCallStatus("ended")
 
         AudioMan.stop(context)
-        AgoraCallEngine.leaveRoom()
+        WebRtcEngine.endSession()
     }
 
     fun endCall(context: Context) {
@@ -238,7 +300,8 @@ object CallManager {
         }
 
         AudioMan.stop(context)
-        AgoraCallEngine.leaveRoom()
+        WebRtcEngine.endSession()
+        FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.updateCallStatus("ended")
 
         isCallActive = false
@@ -253,7 +316,8 @@ object CallManager {
         CallService.stop(context)
         CallSounds.releaseAll()
         AudioMan.stop(context)
-        AgoraCallEngine.leaveRoom()
+        WebRtcEngine.endSession()
+        FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.updateCallStatus("ended")
 
         isCallActive = false
@@ -270,7 +334,8 @@ object CallManager {
         CallService.stop(context)
         CallSounds.releaseAll()
         AudioMan.stop(context)
-        AgoraCallEngine.leaveRoom()
+        WebRtcEngine.endSession()
+        FirestoreCallService.stopWebRtcSignaling()
 
         isCallActive = false
         isConnecting = false
