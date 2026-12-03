@@ -71,6 +71,12 @@ object CallManager {
             }
         }
 
+        WebRtcEngine.onSdpError = { stage, error ->
+            if (isCallActive && !isPeerConnected) {
+                connectionStage = "SDP Error ($stage): $error"
+            }
+        }
+
         WebRtcEngine.onLocalIceCandidate = { sdpMid, sdpMLineIndex, sdp ->
             FirestoreCallService.sendIceCandidate(isLocalCaller, sdpMid, sdpMLineIndex, sdp)
         }
