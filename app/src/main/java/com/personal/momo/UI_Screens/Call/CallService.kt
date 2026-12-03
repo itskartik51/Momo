@@ -1,5 +1,6 @@
 package com.personal.momo.UI_Screens.Call
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,6 +9,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.os.Build
@@ -16,6 +18,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.personal.momo.MainActivity
 
 class CallService : Service() {
@@ -36,26 +39,7 @@ class CallService : Service() {
             ACTION_START -> {
                 isServiceRunning = true
                 callerDisplayName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "Momo"
-
-                createNotificationChannel()
-                val notification = buildCallNotification()
-
-                val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                } else {
-                    0
-                }
-
-                try {
-                    ServiceCompat.startForeground(
-                        this,
-                        NOTIFICATION_ID,
-                        notification,
-                        serviceType
-                    )
-                } catch (_: Throwable) {
-                    stopForegroundAndSelf()
-                }
+                promoteForegroundWithCurrentCapabilities()
             }
             ACTION_TOGGLE_MUTE -> {
                 CallManager.toggleMute(this)
@@ -71,7 +55,7 @@ class CallService : Service() {
             }
             ACTION_UPDATE -> {
                 if (isServiceRunning) {
-                    updateNotification()
+                    promoteForegroundWithCurrentCapabilities()
                 }
             }
             ACTION_STOP -> {
@@ -79,6 +63,40 @@ class CallService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun promoteForegroundWithCurrentCapabilities() {
+        createNotificationChannel()
+        val notification = buildCallNotification()
+
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val hasCameraPerm = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (CallManager.isVideoMode && hasCameraPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+        } else {
+            0
+        }
+
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                serviceType
+            )
+        } catch (_: Throwable) {
+            try {
+                val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                notificationManager?.notify(NOTIFICATION_ID, notification)
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun updateNotification() {
@@ -112,6 +130,7 @@ class CallService : Service() {
 
         val isConnected = CallManager.isPeerConnected && CallManager.connectedAtTimestamp > 0L
         val statusText = when {
+            isConnected && CallManager.isVideoMode -> "Ongoing video call"
             isConnected -> "Ongoing voice call"
             CallManager.isConnecting -> "Connecting..."
             else -> "Ringing..."
@@ -179,7 +198,7 @@ class CallService : Service() {
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Active Voice Call Controls",
+                "Active Voice & Video Call Controls",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Ongoing call bar with live controls"
