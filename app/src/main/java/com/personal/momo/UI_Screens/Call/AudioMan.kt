@@ -23,7 +23,7 @@ enum class CallAudioDevice {
  * Strictly enforces hardware priority:
  * 1. Wired Earphones (Highest Priority - 3.5mm Jack & Type-C Audio)
  * 2. Bluetooth Headset (Active when Wired is not present)
- * 3. Normal Mode (Earpiece by default for voice, Speaker by default for future video)
+ * 3. Normal Mode (Earpiece by default for voice, Speaker by default for video)
  */
 object AudioMan {
     var currentDevice by mutableStateOf(CallAudioDevice.EARPIECE)
@@ -45,6 +45,11 @@ object AudioMan {
         isSpeakerManuallySelected = defaultToSpeaker
 
         registerCallback(context)
+        refreshAndRoute(context)
+    }
+
+    fun setSpeakerMode(context: Context, enabled: Boolean) {
+        isSpeakerManuallySelected = enabled
         refreshAndRoute(context)
     }
 
