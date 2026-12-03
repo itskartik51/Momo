@@ -2,17 +2,20 @@ package com.personal.momo
 
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
+import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.provider.Settings
+import android.util.Rational
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,6 +59,7 @@ import com.personal.momo.Cache.CacheManager
 import com.personal.momo.Proximity.ProximityLocationService
 import com.personal.momo.UI_Screens.Call.ActiveCallScreen
 import com.personal.momo.UI_Screens.Call.CallManager
+import com.personal.momo.UI_Screens.Call.FloatingCallPipOverlay
 import com.personal.momo.UI_Screens.Call.IncomingCallNotifier
 import com.personal.momo.UI_Screens.Call.IncomingCallView
 import com.personal.momo.UI_Screens.Chat.ChatEngine
@@ -82,6 +86,7 @@ class MainActivity : FragmentActivity() {
     private var isLaunchedForCall = false
     private var servicesStarted = false
     private var isDeviceVerifiedState = mutableStateOf(false)
+    private var isSystemPipModeState = mutableStateOf(false)
 
     // [COMPANION] Guest session UI state
     private var isCompanionGuestUiState = mutableStateOf(false)
@@ -138,10 +143,10 @@ class MainActivity : FragmentActivity() {
             MomoTheme {
                 val isDeviceVerified by isDeviceVerifiedState
                 val isCompanionGuestUi by isCompanionGuestUiState
+                val isSystemPipMode by isSystemPipModeState
                 val companionState by CompanionClient.connectionStateFlow.collectAsState()
 
                 if (isCompanionGuestUi) {
-                    // [COMPANION] Guest Device Mode: Pairing Code -> Connected WindowScreen -> Blank Stealth Screen when Hotspot off
                     when (companionState) {
                         CompanionClientState.PAIRING_INPUT -> {
                             CompanionGuestPairingScreen(
@@ -168,7 +173,6 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                         else -> {
-                            // Completely blank dark screen while waiting for Host Hotspot during 5-day window
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -201,6 +205,7 @@ class MainActivity : FragmentActivity() {
                             add(android.Manifest.permission.ACCESS_FINE_LOCATION)
                             add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
                             add(android.Manifest.permission.RECORD_AUDIO)
+                            add(android.Manifest.permission.CAMERA)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 add(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
@@ -242,7 +247,8 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
-                    // Strict Priority Hierarchy: Incoming Call > Active Call > Lock Gatekeeper > Main Screen
+                    // Strict Priority Hierarchy:
+                    // Incoming Call > Full-Screen Active Call > Lock Gatekeeper > Main Screen (+ Floating Call PiP Overlay)
                     when {
                         CallManager.isIncomingCall -> {
                             IncomingCallView(
@@ -269,14 +275,18 @@ class MainActivity : FragmentActivity() {
                                 }
                             )
                         }
-                        CallManager.isCallActive -> {
+                        CallManager.isCallActive && (!CallManager.isCallMinimized || isSystemPipMode) -> {
                             ActiveCallScreen(
+                                isSystemPipMode = isSystemPipMode,
                                 onEndCall = {
                                     val launchedForCallSnapshot = isLaunchedForCall
                                     CallManager.endCall(this@MainActivity)
                                     if (launchedForCallSnapshot || !isUnlocked) {
                                         finishAndRemoveTask()
                                     }
+                                },
+                                onMinimizeCall = {
+                                    CallManager.minimizeCall()
                                 }
                             )
                         }
@@ -328,13 +338,53 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                         else -> {
-                            MainScreen()
-                            // [COMPANION] Shows 6-letter code dialog only when a Hotspot guest knocks
-                            CompanionHostPairingOverlay()
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                MainScreen()
+                                // [COMPANION] Shows 6-letter code dialog only when a Hotspot guest knocks
+                                CompanionHostPairingOverlay()
+
+                                // Draggable Floating Call Mini-Window when Back was pressed during an active call
+                                if (CallManager.isCallActive && CallManager.isCallMinimized) {
+                                    FloatingCallPipOverlay(
+                                        onExpand = {
+                                            CallManager.expandCall()
+                                        },
+                                        onEndCall = {
+                                            CallManager.endCall(this@MainActivity)
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            CallManager.isCallActive &&
+            CallManager.isVideoMode
+        ) {
+            try {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(9, 16))
+                    .build()
+                enterPictureInPictureMode(params)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isSystemPipModeState.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            CallManager.expandCall()
         }
     }
 
@@ -354,6 +404,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (isDeviceVerifiedState.value) {
+            CallManager.expandCall()
             configureLockScreenVisibility()
             handleIncomingIntent(intent)
         }
