@@ -66,6 +66,7 @@ object WebRtcEngine {
     // Signaling & State Callbacks
     var onLocalIceCandidate: ((sdpMid: String, sdpMLineIndex: Int, sdp: String) -> Unit)? = null
     var onLocalSdpCreated: ((type: String, sdp: String) -> Unit)? = null
+    var onSdpError: ((stage: String, error: String) -> Unit)? = null
     var onIceStateChanged: ((state: PeerConnection.IceConnectionState) -> Unit)? = null
     var onPeerConnected: (() -> Unit)? = null
     var onPeerDisconnected: (() -> Unit)? = null
@@ -208,7 +209,19 @@ object WebRtcEngine {
                                 onLocalSdpCreated?.invoke("offer", offer.description)
                             }
                         }
+
+                        override fun onSetFailure(error: String?) {
+                            mainHandler.post {
+                                onSdpError?.invoke("SetOffer", error ?: "Failed")
+                            }
+                        }
                     }, offer)
+                }
+
+                override fun onCreateFailure(error: String?) {
+                    mainHandler.post {
+                        onSdpError?.invoke("CreateOffer", error ?: "Failed")
+                    }
                 }
             }, constraints)
         }
@@ -223,6 +236,12 @@ object WebRtcEngine {
                     isRemoteDescriptionSet = true
                     drainPendingRemoteCandidates()
                     createAndSendAnswerInternal()
+                }
+
+                override fun onSetFailure(error: String?) {
+                    mainHandler.post {
+                        onSdpError?.invoke("RemoteOffer", error ?: "Failed")
+                    }
                 }
             }, remoteOffer)
         }
@@ -249,7 +268,19 @@ object WebRtcEngine {
                             onLocalSdpCreated?.invoke("answer", answer.description)
                         }
                     }
+
+                    override fun onSetFailure(error: String?) {
+                        mainHandler.post {
+                            onSdpError?.invoke("SetAnswer", error ?: "Failed")
+                        }
+                    }
                 }, answer)
+            }
+
+            override fun onCreateFailure(error: String?) {
+                mainHandler.post {
+                    onSdpError?.invoke("CreateAnswer", error ?: "Failed")
+                }
             }
         }, constraints)
     }
@@ -262,6 +293,12 @@ object WebRtcEngine {
                 override fun onSetSuccess() {
                     isRemoteDescriptionSet = true
                     drainPendingRemoteCandidates()
+                }
+
+                override fun onSetFailure(error: String?) {
+                    mainHandler.post {
+                        onSdpError?.invoke("RemoteAnswer", error ?: "Failed")
+                    }
                 }
             }, remoteAnswer)
         }
