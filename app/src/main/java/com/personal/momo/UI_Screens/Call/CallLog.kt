@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -51,56 +52,64 @@ fun CallLogSection(
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = Icons.Default.History,
-                contentDescription = "Recent History",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = "Recent Calls",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        if (longestCall != null && longestCall.durationSeconds > 0) {
-            val formattedLongestSummary = remember(longestCall.durationSeconds, longestCall.timestamp) {
-                val durPart = formatLongestDuration(longestCall.durationSeconds)
-                val datePart = formatLongestTimestamp(longestCall.timestamp)
-                if (datePart.isNotEmpty()) {
-                    "longest : $durPart | $datePart"
-                } else {
-                    "longest : $durPart"
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Icon(
+                    imageVector = Icons.Default.History,
+                    contentDescription = "Recent History",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp)
+                )
                 Text(
-                    text = formattedLongestSummary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    text = "Recent Calls",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    style = TextStyle(
-                        platformStyle = PlatformTextStyle(includeFontPadding = false)
-                    )
+                    softWrap = false
                 )
+            }
+
+            if (longestCall != null && longestCall.durationSeconds > 0) {
+                val formattedLongestSummary = remember(longestCall.durationSeconds, longestCall.timestamp) {
+                    val durPart = formatLongestDuration(longestCall.durationSeconds)
+                    val datePart = formatLongestTimestamp(longestCall.timestamp)
+                    if (datePart.isNotEmpty()) {
+                        "longest : $durPart | $datePart"
+                    } else {
+                        "longest : $durPart"
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
+                    )
+                ) {
+                    Text(
+                        text = formattedLongestSummary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        style = TextStyle(
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    )
+                }
             }
         }
 
