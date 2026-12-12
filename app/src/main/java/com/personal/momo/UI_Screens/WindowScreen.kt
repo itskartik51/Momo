@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
@@ -87,17 +89,31 @@ private val CallTabIcon: ImageVector by lazy {
     ).build()
 }
 
-private val GlassDockBackgroundBrush = Brush.verticalGradient(
+private val DarkGlassDockBackgroundBrush = Brush.verticalGradient(
     colors = listOf(
         Color(0xEE2A2C38),
         Color(0xF5181922)
     )
 )
 
-private val GlassDockBorderBrush = Brush.verticalGradient(
+private val DarkGlassDockBorderBrush = Brush.verticalGradient(
     colors = listOf(
         Color.White.copy(alpha = 0.24f),
         Color.White.copy(alpha = 0.08f)
+    )
+)
+
+private val LightGlassDockBackgroundBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color(0xFAFFFFFF),
+        Color(0xF2F3F4F8)
+    )
+)
+
+private val LightGlassDockBorderBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.Black.copy(alpha = 0.08f),
+        Color.Black.copy(alpha = 0.14f)
     )
 )
 
@@ -141,6 +157,16 @@ fun WindowScreen(
                 onBack = { isInChatDetail = false }
             )
         } else {
+            val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val dockSurfaceColor = if (isDarkTheme) Color(0xF2181920) else Color(0xF5FFFFFF)
+            val dockBackgroundBrush = if (isDarkTheme) DarkGlassDockBackgroundBrush else LightGlassDockBackgroundBrush
+            val dockBorderBrush = if (isDarkTheme) DarkGlassDockBorderBrush else LightGlassDockBorderBrush
+            val unselectedTabContentColor = if (isDarkTheme) {
+                Color.White.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -211,14 +237,14 @@ fun WindowScreen(
                         .width(196.dp)
                         .height(58.dp),
                     shape = RoundedCornerShape(30.dp),
-                    color = Color(0xF2181920),
-                    border = BorderStroke(1.2.dp, GlassDockBorderBrush),
-                    shadowElevation = 10.dp
+                    color = dockSurfaceColor,
+                    border = BorderStroke(1.2.dp, dockBorderBrush),
+                    shadowElevation = if (isDarkTheme) 10.dp else 8.dp
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(GlassDockBackgroundBrush)
+                            .background(dockBackgroundBrush)
                             .padding(4.dp)
                     ) {
                         Row(
@@ -227,7 +253,11 @@ fun WindowScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             val isChatSelected = scrollProgress < 0.5f
-                            val chatContentAlpha = (0.52f + 0.48f * chatPopFraction).coerceIn(0.52f, 1f)
+                            val chatContentColor = lerp(
+                                start = unselectedTabContentColor,
+                                stop = Color.White,
+                                fraction = chatPopFraction.coerceIn(0f, 1f)
+                            )
                             val chatIconScale = 0.88f + 0.12f * chatPopFraction
 
                             Box(
@@ -268,7 +298,7 @@ fun WindowScreen(
                                     Icon(
                                         imageVector = ChatTabIcon,
                                         contentDescription = "Chat",
-                                        tint = Color.White.copy(alpha = chatContentAlpha),
+                                        tint = chatContentColor,
                                         modifier = Modifier.size(19.dp)
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
@@ -276,7 +306,7 @@ fun WindowScreen(
                                         text = "Chat",
                                         fontSize = 11.5.sp,
                                         fontWeight = if (isChatSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = Color.White.copy(alpha = chatContentAlpha),
+                                        color = chatContentColor,
                                         style = TextStyle(
                                             platformStyle = PlatformTextStyle(includeFontPadding = false)
                                         )
@@ -285,7 +315,11 @@ fun WindowScreen(
                             }
 
                             val isCallSelected = scrollProgress >= 0.5f
-                            val callContentAlpha = (0.52f + 0.48f * callPopFraction).coerceIn(0.52f, 1f)
+                            val callContentColor = lerp(
+                                start = unselectedTabContentColor,
+                                stop = Color.White,
+                                fraction = callPopFraction.coerceIn(0f, 1f)
+                            )
                             val callIconScale = 0.88f + 0.12f * callPopFraction
 
                             Box(
@@ -326,7 +360,7 @@ fun WindowScreen(
                                     Icon(
                                         imageVector = CallTabIcon,
                                         contentDescription = "Call",
-                                        tint = Color.White.copy(alpha = callContentAlpha),
+                                        tint = callContentColor,
                                         modifier = Modifier.size(19.dp)
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
@@ -334,7 +368,7 @@ fun WindowScreen(
                                         text = "Call",
                                         fontSize = 11.5.sp,
                                         fontWeight = if (isCallSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = Color.White.copy(alpha = callContentAlpha),
+                                        color = callContentColor,
                                         style = TextStyle(
                                             platformStyle = PlatformTextStyle(includeFontPadding = false)
                                         )
