@@ -909,11 +909,11 @@ private fun BubbleMessageContent(
     }
 
     val textColor = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface
-    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val linkHighlightColor = if (!isOutgoing && isLightSurface) {
-        Color(0xFF00A884)
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val linkHighlightColor = if (isLightTheme) {
+        Color(0xFF0D47A1)
     } else {
-        AquaMintColor
+        Color(0xFF80D8FF)
     }
 
     val annotatedMessageText = remember(message.text, linkHighlightColor) {
