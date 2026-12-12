@@ -24,6 +24,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
@@ -41,9 +42,9 @@ import kotlin.math.roundToInt
 
 /**
  * Self-contained Native WebRTC Engine:
- * - 100% Pure UDP Cloudflare TURN first (TCP fallback only if UDP is blocked)
- * - DSCP Voice QoS Priority + 20ms framing & 10-26 kbps adaptive audio bitrate
- * - Seamless mid-call Voice <-> Video track attachment with RTCP lip-sync
+ * - 100% Pure UDP Cloudflare TURN relay (zero TCP head-of-line blocking)
+ * - 720p HD capture with automatic resolution ladder (720p -> 480p -> 360p -> 240p)
+ * - Live ~300ms RTT Ping Watchdog & DSCP Audio-First QoS priority
  */
 object WebRtcEngine {
 
@@ -51,7 +52,12 @@ object WebRtcEngine {
     private const val CLOUDFLARE_TURN_API_TOKEN = "7aaa03027d0e5926c1803d6a9c0cdeb78b8e6bed6b086eb9d64d8f67c8990124"
     private const val TURN_CACHE_DURATION_MS = 12 * 60 * 60 * 1000L // 12 hours
     private const val NATIVE_AUDIO_SAMPLE_RATE = 48_000
-    private const val UDP_BLOCK_FALLBACK_TIMEOUT_MS = 4_500L
+
+    // Adaptive Video Bitrate Gears (bps)
+    private const val VIDEO_MIN_BITRATE_BPS = 120_000
+    private const val VIDEO_GEAR_LOW_BPS = 180_000     // Weak signal (> 300ms RTT) -> 240p/360p
+    private const val VIDEO_GEAR_MEDIUM_BPS = 480_000  // Moderate signal (190-300ms RTT) -> 480p
+    private const val VIDEO_GEAR_HIGH_BPS = 1_200_000  // Strong signal (< 190ms RTT) -> 720p HD
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val webrtcExecutor = Executors.newSingleThreadExecutor()
@@ -76,6 +82,7 @@ object WebRtcEngine {
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var localVideoSource: VideoSource? = null
     private var localVideoSender: RtpSender? = null
+    private var currentVideoMaxBitrateBps: Int = VIDEO_GEAR_HIGH_BPS
 
     // Reactive Compose Video Tracks for Live Renderers
     var localVideoTrackState by mutableStateOf<VideoTrack?>(null)
@@ -88,19 +95,15 @@ object WebRtcEngine {
     private var isRemoteDescriptionSet = false
     private var isCallerRole = false
     private var isMutedState = false
-    private var isConnectedOnce = false
-    private var isTcpFallbackActivated = false
     private var currentCallType: String = "audio"
 
     private var cachedUdpTurnServers: List<PeerConnection.IceServer> = emptyList()
-    private var cachedTcpTurnServers: List<PeerConnection.IceServer> = emptyList()
     private var turnCacheExpiryMs: Long = 0L
 
     private val pendingRemoteCandidates = CopyOnWriteArrayList<IceCandidate>()
 
     private var statsRunnable: Runnable? = null
     private var iceRestartRunnable: Runnable? = null
-    private var tcpFallbackRunnable: Runnable? = null
 
     // Signaling & State Callbacks
     var onLocalIceCandidate: ((sdpMid: String, sdpMLineIndex: Int, sdp: String) -> Unit)? = null
@@ -117,7 +120,7 @@ object WebRtcEngine {
         val appContext = context.applicationContext
         webrtcExecutor.execute {
             preWarmSync(appContext)
-            ensureTurnServersCachedSync()
+            ensureUdpTurnServersCachedSync()
         }
     }
 
@@ -154,9 +157,9 @@ object WebRtcEngine {
         }
     }
 
-    private fun ensureTurnServersCachedSync() {
+    private fun ensureUdpTurnServersCachedSync() {
         val now = System.currentTimeMillis()
-        if ((cachedUdpTurnServers.isNotEmpty() || cachedTcpTurnServers.isNotEmpty()) && now < turnCacheExpiryMs) {
+        if (cachedUdpTurnServers.isNotEmpty() && now < turnCacheExpiryMs) {
             return
         }
 
@@ -177,7 +180,6 @@ object WebRtcEngine {
                 val root = JSONObject(bodyStr)
                 val serversArray = root.optJSONArray("iceServers") ?: return
                 val udpTurnServers = mutableListOf<PeerConnection.IceServer>()
-                val tcpFallbackServers = mutableListOf<PeerConnection.IceServer>()
 
                 for (i in 0 until serversArray.length()) {
                     val item = serversArray.optJSONObject(i) ?: continue
@@ -186,16 +188,12 @@ object WebRtcEngine {
                     val credential = item.optString("credential", "")
 
                     val udpUrls = mutableListOf<String>()
-                    val tcpUrls = mutableListOf<String>()
-
                     for (j in 0 until urlsArray.length()) {
                         val u = urlsArray.optString(j)
-                        if (u.startsWith("turn:") || u.startsWith("turns:")) {
-                            if (u.contains("transport=udp", ignoreCase = true)) {
-                                udpUrls.add(u)
-                            } else {
-                                tcpUrls.add(u)
-                            }
+                        if ((u.startsWith("turn:") || u.startsWith("turns:")) &&
+                            u.contains("transport=udp", ignoreCase = true)
+                        ) {
+                            udpUrls.add(u)
                         }
                     }
 
@@ -205,18 +203,10 @@ object WebRtcEngine {
                         if (credential.isNotBlank()) builder.setPassword(credential)
                         udpTurnServers.add(builder.createIceServer())
                     }
-
-                    if (tcpUrls.isNotEmpty()) {
-                        val builder = PeerConnection.IceServer.builder(tcpUrls)
-                        if (username.isNotBlank()) builder.setUsername(username)
-                        if (credential.isNotBlank()) builder.setPassword(credential)
-                        tcpFallbackServers.add(builder.createIceServer())
-                    }
                 }
 
-                if (udpTurnServers.isNotEmpty() || tcpFallbackServers.isNotEmpty()) {
+                if (udpTurnServers.isNotEmpty()) {
                     cachedUdpTurnServers = udpTurnServers
-                    cachedTcpTurnServers = tcpFallbackServers
                     turnCacheExpiryMs = now + TURN_CACHE_DURATION_MS
                 }
             }
@@ -249,8 +239,7 @@ object WebRtcEngine {
             isCallerRole = isCaller
             currentCallType = callType
             isRemoteDescriptionSet = false
-            isConnectedOnce = false
-            isTcpFallbackActivated = false
+            currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
             pendingRemoteCandidates.clear()
 
             if (!preWarmSync(appContext)) {
@@ -265,15 +254,8 @@ object WebRtcEngine {
             }
 
             try {
-                ensureTurnServersCachedSync()
-                val initialServers = if (cachedUdpTurnServers.isNotEmpty()) {
-                    cachedUdpTurnServers
-                } else {
-                    isTcpFallbackActivated = true
-                    cachedTcpTurnServers
-                }
-
-                val pc = factory.createPeerConnection(buildRtcConfig(initialServers), peerObserver)
+                ensureUdpTurnServersCachedSync()
+                val pc = factory.createPeerConnection(buildRtcConfig(cachedUdpTurnServers), peerObserver)
                 if (pc == null) {
                     mainHandler.post { onError?.invoke("PeerConnection Failed") }
                     return@execute
@@ -300,6 +282,8 @@ object WebRtcEngine {
                             for (encoding in params.encodings) {
                                 encoding.minBitrateBps = 10_000
                                 encoding.maxBitrateBps = 26_000
+                                encoding.bitratePriority = 4.0
+                                encoding.networkPriority = 3 // Priority.HIGH for voice
                             }
                             rtpSender.parameters = params
                         } catch (_: Throwable) {}
@@ -319,11 +303,12 @@ object WebRtcEngine {
     }
 
     /**
-     * Dynamically upgrades an active voice call to video with lip-sync and renegotiation.
+     * Dynamically upgrades an active voice call to 720p adaptive video with lip-sync.
      */
     fun upgradeToVideoCall(context: Context, sendRenegotiationOffer: Boolean) {
         val appContext = context.applicationContext
         currentCallType = "video"
+        currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
         webrtcExecutor.execute {
             val factory = peerConnectionFactory ?: return@execute
             val pc = peerConnection ?: return@execute
@@ -370,7 +355,9 @@ object WebRtcEngine {
             val texHelper = SurfaceTextureHelper.create("MomoVideoCapture", eglContext)
             val vSource = factory.createVideoSource(capturer.isScreencast)
             capturer.initialize(texHelper, appContext, vSource.capturerObserver)
-            capturer.startCapture(640, 480, 24)
+
+            // Capture at 720p HD @ 24fps; WebRTC automatically downscales (720p->480p->360p->240p) under load
+            capturer.startCapture(1280, 720, 24)
 
             val vTrack = factory.createVideoTrack("momo_video_track", vSource).apply {
                 setEnabled(true)
@@ -378,21 +365,14 @@ object WebRtcEngine {
 
             val sender = pc.addTrack(vTrack, listOf("momo_media_stream"))
             sender?.let { rtpSender ->
-                try {
-                    val params = rtpSender.parameters
-                    for (encoding in params.encodings) {
-                        encoding.minBitrateBps = 150_000
-                        encoding.maxBitrateBps = 850_000
-                        encoding.maxFramerate = 24
-                    }
-                    rtpSender.parameters = params
-                } catch (_: Throwable) {}
+                applyVideoSenderGear(rtpSender, VIDEO_GEAR_HIGH_BPS)
             }
 
             videoCapturer = capturer
             surfaceTextureHelper = texHelper
             localVideoSource = vSource
             localVideoSender = sender
+            currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
 
             mainHandler.post {
                 isFrontCameraState = isFront
@@ -400,6 +380,37 @@ object WebRtcEngine {
                 localVideoTrackState = vTrack
             }
         } catch (_: Throwable) {}
+    }
+
+    private fun applyVideoSenderGear(rtpSender: RtpSender, targetMaxBitrateBps: Int) {
+        try {
+            val params = rtpSender.parameters
+            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            for (encoding in params.encodings) {
+                encoding.minBitrateBps = VIDEO_MIN_BITRATE_BPS
+                encoding.maxBitrateBps = targetMaxBitrateBps
+                encoding.maxFramerate = 24
+                encoding.bitratePriority = 1.0
+                encoding.networkPriority = 1 // Priority.LOW so audio always wins on congested towers
+            }
+            rtpSender.parameters = params
+            currentVideoMaxBitrateBps = targetMaxBitrateBps
+        } catch (_: Throwable) {}
+    }
+
+    private fun adaptVideoGearForLatency(rttMs: Int) {
+        val sender = localVideoSender ?: return
+        if (currentCallType != "video") return
+
+        val desiredMaxBps = when {
+            rttMs > 300 -> VIDEO_GEAR_LOW_BPS
+            rttMs > 190 -> VIDEO_GEAR_MEDIUM_BPS
+            else -> VIDEO_GEAR_HIGH_BPS
+        }
+
+        if (desiredMaxBps != currentVideoMaxBitrateBps) {
+            applyVideoSenderGear(sender, desiredMaxBps)
+        }
     }
 
     private fun cleanupLocalVideoInternal(pc: PeerConnection?) {
@@ -489,13 +500,10 @@ object WebRtcEngine {
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 val rawOffer = desc ?: return
-                val tunedSdp = tuneOpusAudio(rawOffer.description)
+                val tunedSdp = tuneMediaSdp(rawOffer.description)
                 val tunedOffer = SessionDescription(rawOffer.type, tunedSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        if (!iceRestart && !isConnectedOnce) {
-                            scheduleTcpFallbackIfUdpBlocked()
-                        }
                         mainHandler.post {
                             onLocalSdpCreated?.invoke("offer", tunedOffer.description)
                         }
@@ -537,13 +545,10 @@ object WebRtcEngine {
         pc.createAnswer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 val rawAnswer = desc ?: return
-                val tunedSdp = tuneOpusAudio(rawAnswer.description)
+                val tunedSdp = tuneMediaSdp(rawAnswer.description)
                 val tunedAnswer = SessionDescription(rawAnswer.type, tunedSdp)
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        if (!isConnectedOnce) {
-                            scheduleTcpFallbackIfUdpBlocked()
-                        }
                         mainHandler.post {
                             onLocalSdpCreated?.invoke("answer", tunedAnswer.description)
                         }
@@ -553,90 +558,84 @@ object WebRtcEngine {
         }, constraints)
     }
 
-    private fun scheduleTcpFallbackIfUdpBlocked() {
-        if (isConnectedOnce || isTcpFallbackActivated || cachedTcpTurnServers.isEmpty()) return
-        cancelTcpFallback()
-        val runnable = Runnable {
-            activateTcpFallbackInternal()
-        }
-        tcpFallbackRunnable = runnable
-        mainHandler.postDelayed(runnable, UDP_BLOCK_FALLBACK_TIMEOUT_MS)
-    }
-
-    private fun cancelTcpFallback() {
-        tcpFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
-        tcpFallbackRunnable = null
-    }
-
-    private fun activateTcpFallbackInternal(): Boolean {
-        if (isConnectedOnce || isTcpFallbackActivated || cachedTcpTurnServers.isEmpty()) return false
-        isTcpFallbackActivated = true
-        cancelTcpFallback()
-
-        webrtcExecutor.execute {
-            val pc = peerConnection ?: return@execute
-            try {
-                val combinedServers = cachedUdpTurnServers + cachedTcpTurnServers
-                pc.setConfiguration(buildRtcConfig(combinedServers))
-                if (isCallerRole) {
-                    createAndSendOfferInternal(pc, iceRestart = true)
-                }
-            } catch (_: Throwable) {}
-        }
-        return true
-    }
-
-    private fun tuneOpusAudio(sdp: String): String {
+    private fun tuneMediaSdp(sdp: String): String {
         val lines = sdp.split("\r\n").toMutableList()
         var opusPayload: String? = null
         var rtpmapIndex = -1
+        var videoMediaIndex = -1
 
         for (i in lines.indices) {
             val line = lines[i]
-            if (line.startsWith("a=rtpmap:") && line.contains("opus/48000", ignoreCase = true)) {
+            if (opusPayload == null && line.startsWith("a=rtpmap:") && line.contains("opus/48000", ignoreCase = true)) {
                 opusPayload = line.removePrefix("a=rtpmap:").substringBefore(" ")
                 rtpmapIndex = i
-                break
             }
-        }
-        if (opusPayload == null || rtpmapIndex == -1) return sdp
-
-        val desiredParams = linkedMapOf(
-            "minptime" to "20",
-            "useinbandfec" to "1",
-            "usedtx" to "0",
-            "stereo" to "0",
-            "sprop-stereo" to "0",
-            "maxplaybackrate" to "48000",
-            "maxaveragebitrate" to "26000"
-        )
-
-        val fmtpPrefix = "a=fmtp:$opusPayload "
-        var fmtpIndex = -1
-        for (i in lines.indices) {
-            if (lines[i].startsWith(fmtpPrefix)) {
-                fmtpIndex = i
-                break
+            if (videoMediaIndex == -1 && line.startsWith("m=video ")) {
+                videoMediaIndex = i
             }
         }
 
-        if (fmtpIndex != -1) {
-            val existingMap = linkedMapOf<String, String>()
-            val existingParts = lines[fmtpIndex].removePrefix(fmtpPrefix).split(";")
-            for (part in existingParts) {
-                val trimmed = part.trim()
-                if (trimmed.contains("=")) {
-                    val key = trimmed.substringBefore("=").trim()
-                    val value = trimmed.substringAfter("=").trim()
-                    existingMap[key] = value
+        if (opusPayload != null && rtpmapIndex != -1) {
+            val desiredParams = linkedMapOf(
+                "minptime" to "20",
+                "useinbandfec" to "1",
+                "usedtx" to "0",
+                "stereo" to "0",
+                "sprop-stereo" to "0",
+                "maxplaybackrate" to "48000",
+                "maxaveragebitrate" to "26000"
+            )
+
+            val fmtpPrefix = "a=fmtp:$opusPayload "
+            var fmtpIndex = -1
+            for (i in lines.indices) {
+                if (lines[i].startsWith(fmtpPrefix)) {
+                    fmtpIndex = i
+                    break
                 }
             }
-            existingMap.putAll(desiredParams)
-            val merged = existingMap.entries.joinToString(";") { "${it.key}=${it.value}" }
-            lines[fmtpIndex] = "$fmtpPrefix$merged"
-        } else {
-            val formatted = desiredParams.entries.joinToString(";") { "${it.key}=${it.value}" }
-            lines.add(rtpmapIndex + 1, "$fmtpPrefix$formatted")
+
+            if (fmtpIndex != -1) {
+                val existingMap = linkedMapOf<String, String>()
+                val existingParts = lines[fmtpIndex].removePrefix(fmtpPrefix).split(";")
+                for (part in existingParts) {
+                    val trimmed = part.trim()
+                    if (trimmed.contains("=")) {
+                        val key = trimmed.substringBefore("=").trim()
+                        val value = trimmed.substringAfter("=").trim()
+                        existingMap[key] = value
+                    }
+                }
+                existingMap.putAll(desiredParams)
+                val merged = existingMap.entries.joinToString(";") { "${it.key}=${it.value}" }
+                lines[fmtpIndex] = "$fmtpPrefix$merged"
+            } else {
+                val formatted = desiredParams.entries.joinToString(";") { "${it.key}=${it.value}" }
+                lines.add(rtpmapIndex + 1, "$fmtpPrefix$formatted")
+            }
+        }
+
+        // Cap incoming video bandwidth at 1200 kbps to prevent downlink queue buildup on mobile networks
+        val updatedVideoIdx = lines.indexOfFirst { it.startsWith("m=video ") }
+        if (updatedVideoIdx != -1) {
+            var existingBandwidthIdx = -1
+            var insertIdx = updatedVideoIdx + 1
+            for (i in (updatedVideoIdx + 1) until lines.size) {
+                val l = lines[i]
+                if (l.startsWith("m=")) break
+                if (l.startsWith("c=")) {
+                    insertIdx = i + 1
+                }
+                if (l.startsWith("b=AS:")) {
+                    existingBandwidthIdx = i
+                    break
+                }
+            }
+            if (existingBandwidthIdx != -1) {
+                lines[existingBandwidthIdx] = "b=AS:1200"
+            } else {
+                lines.add(insertIdx, "b=AS:1200")
+            }
         }
 
         return lines.joinToString("\r\n")
@@ -699,10 +698,8 @@ object WebRtcEngine {
     private fun cleanupSessionInternal() {
         stopStatsPolling()
         cancelIceRestart()
-        cancelTcpFallback()
         isRemoteDescriptionSet = false
-        isConnectedOnce = false
-        isTcpFallbackActivated = false
+        currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
         pendingRemoteCandidates.clear()
         isMutedState = false
 
@@ -752,6 +749,9 @@ object WebRtcEngine {
                                 }
                             }
                             if (rttMs > 0) {
+                                webrtcExecutor.execute {
+                                    adaptVideoGearForLatency(rttMs)
+                                }
                                 mainHandler.post {
                                     onLatencyUpdated?.invoke(rttMs)
                                 }
@@ -803,8 +803,6 @@ object WebRtcEngine {
             when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
                 PeerConnection.IceConnectionState.COMPLETED -> {
-                    isConnectedOnce = true
-                    cancelTcpFallback()
                     cancelIceRestart()
                     startStatsPolling()
                     mainHandler.post {
@@ -815,10 +813,8 @@ object WebRtcEngine {
                     scheduleIceRestartIfCaller()
                 }
                 PeerConnection.IceConnectionState.FAILED -> {
-                    if (!activateTcpFallbackInternal()) {
-                        mainHandler.post {
-                            onConnectionFailed?.invoke()
-                        }
+                    mainHandler.post {
+                        onConnectionFailed?.invoke()
                     }
                 }
                 PeerConnection.IceConnectionState.CLOSED -> {
@@ -834,8 +830,6 @@ object WebRtcEngine {
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
-                    isConnectedOnce = true
-                    cancelTcpFallback()
                     cancelIceRestart()
                     startStatsPolling()
                     mainHandler.post {
@@ -843,10 +837,8 @@ object WebRtcEngine {
                     }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> {
-                    if (!activateTcpFallbackInternal()) {
-                        mainHandler.post {
-                            onConnectionFailed?.invoke()
-                        }
+                    mainHandler.post {
+                        onConnectionFailed?.invoke()
                     }
                 }
                 else -> {}
