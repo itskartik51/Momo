@@ -1,9 +1,11 @@
 package com.personal.momo.UI_Screens.Call
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,11 +26,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
@@ -38,6 +44,7 @@ import java.util.Locale
 @Composable
 fun CallLogSection(
     callLogs: List<CallLogItem>,
+    longestCall: CallLogItem? = null,
     currentUserId: String,
     partnerName: String,
     modifier: Modifier = Modifier
@@ -61,6 +68,42 @@ fun CallLogSection(
             )
         }
 
+        if (longestCall != null && longestCall.durationSeconds > 0) {
+            val formattedLongestSummary = remember(longestCall.durationSeconds, longestCall.timestamp) {
+                val durPart = formatLongestDuration(longestCall.durationSeconds)
+                val datePart = formatLongestTimestamp(longestCall.timestamp)
+                if (datePart.isNotEmpty()) {
+                    "longest : $durPart | $datePart"
+                } else {
+                    "longest : $durPart"
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
+                )
+            ) {
+                Text(
+                    text = formattedLongestSummary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
 
         if (callLogs.isEmpty()) {
@@ -81,7 +124,8 @@ fun CallLogSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(bottom = 86.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 items(callLogs, key = { it.id }) { item ->
                     CallLogRow(item = item, currentUserId = currentUserId, partnerName = partnerName)
@@ -175,10 +219,30 @@ private fun CallLogRow(
     }
 }
 
+private fun formatLongestDuration(totalSeconds: Int): String {
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return when {
+        hours > 0 -> "${hours}hr ${minutes}m ${seconds}s"
+        minutes > 0 -> "${minutes}m ${seconds}s"
+        else -> "${seconds}s"
+    }
+}
+
+private fun formatLongestTimestamp(timestamp: Long): String {
+    if (timestamp <= 0L) return ""
+    val datePart = SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(Date(timestamp))
+    val timePart = SimpleDateFormat("h:mm a", Locale.ENGLISH)
+        .format(Date(timestamp))
+        .lowercase(Locale.ENGLISH)
+    return "$datePart, $timePart"
+}
+
 private fun formatLogDuration(totalSeconds: Int): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
-    return String.format("%02d:%02d", minutes, seconds)
+    return String.format(Locale.ENGLISH, "%02d:%02d", minutes, seconds)
 }
 
 private fun formatLogTimestamp(timestamp: Long): String {
