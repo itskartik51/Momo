@@ -42,6 +42,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
@@ -61,9 +62,6 @@ import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.MomoRedLight
 import com.personal.momo.UI_Screens.bounceClick
-
-private val DarkInputSurfaceColor = Color(0xFF171922)
-private val DarkInputBorderColor = Color(0xFF262936)
 
 private val InputSmileIcon: ImageVector by lazy {
     ImageVector.Builder(
@@ -171,6 +169,22 @@ private val InputPlayIcon: ImageVector by lazy {
 }
 
 @Composable
+private fun rememberAdaptiveInputColors(): Pair<Color, Color> {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val containerColor = if (isDarkTheme) {
+        Color(0xFF171922)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (isDarkTheme) {
+        Color(0xFF262936)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
+    return containerColor to borderColor
+}
+
+@Composable
 internal fun ChatInputBar(
     textFieldValue: TextFieldValue,
     onTextFieldValueChange: (TextFieldValue) -> Unit,
@@ -189,6 +203,7 @@ internal fun ChatInputBar(
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val (inputSurfaceColor, inputBorderColor) = rememberAdaptiveInputColors()
 
     LaunchedEffect(replyingToMessage, editingMessage) {
         if (replyingToMessage != null || editingMessage != null) {
@@ -230,31 +245,31 @@ internal fun ChatInputBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp, max = 110.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(DarkInputSurfaceColor)
+                    .heightIn(min = 48.dp, max = 120.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(inputSurfaceColor)
                     .border(
                         width = 1.dp,
-                        color = DarkInputBorderColor,
-                        shape = RoundedCornerShape(22.dp)
+                        color = inputBorderColor,
+                        shape = RoundedCornerShape(24.dp)
                     )
                     .padding(
                         start = 12.dp,
-                        end = if (textFieldValue.text.isEmpty() && editingMessage == null) 12.dp else 16.dp,
-                        top = 6.dp,
-                        bottom = 6.dp
+                        end = if (textFieldValue.text.isEmpty() && editingMessage == null) 14.dp else 16.dp,
+                        top = 7.dp,
+                        bottom = 7.dp
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .bounceClick(scaleDown = 0.90f) {
                             if (isEmojiPickerOpen) {
@@ -270,8 +285,8 @@ internal fun ChatInputBar(
                     Icon(
                         imageVector = if (isEmojiPickerOpen) InputKeyboardIcon else InputSmileIcon,
                         contentDescription = if (isEmojiPickerOpen) "Keyboard" else "Emoji",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                        modifier = Modifier.size(23.dp)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
@@ -285,9 +300,12 @@ internal fun ChatInputBar(
                 ) {
                     if (textFieldValue.text.isEmpty()) {
                         Text(
-                            text = if (editingMessage != null) "Edit message..." else "Message...",
-                            fontSize = 15.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            text = if (editingMessage != null) "Edit message" else "Message",
+                            fontSize = 16.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            )
                         )
                     }
 
@@ -298,7 +316,8 @@ internal fun ChatInputBar(
                             .fillMaxWidth()
                             .focusRequester(focusRequester),
                         textStyle = TextStyle(
-                            fontSize = 15.5.sp,
+                            fontSize = 16.5.sp,
+                            lineHeight = 21.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             platformStyle = PlatformTextStyle(includeFontPadding = false)
                         ),
@@ -333,9 +352,9 @@ internal fun ChatInputBar(
                     Icon(
                         imageVector = GalleryIcon,
                         contentDescription = "Gallery",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.74f),
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(23.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -344,14 +363,14 @@ internal fun ChatInputBar(
                             }
                     )
 
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(14.dp))
 
                     Icon(
                         imageVector = CameraIcon,
                         contentDescription = "Camera",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.74f),
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(23.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -368,7 +387,7 @@ internal fun ChatInputBar(
 
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(MomoPrimaryGradient)
                     .bounceClick(scaleDown = 0.94f) {
@@ -381,7 +400,7 @@ internal fun ChatInputBar(
                     contentDescription = "Send",
                     tint = Color.White,
                     modifier = Modifier
-                        .size(19.dp)
+                        .size(20.dp)
                         .padding(start = 2.dp)
                 )
             }
@@ -394,15 +413,17 @@ private fun EditPreviewBar(
     message: ChatMessage,
     onCancelEdit: () -> Unit
 ) {
+    val (inputSurfaceColor, inputBorderColor) = rememberAdaptiveInputColors()
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = DarkInputSurfaceColor,
+            .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = inputSurfaceColor,
         border = BorderStroke(
             width = 1.dp,
-            color = DarkInputBorderColor
+            color = inputBorderColor
         )
     ) {
         Row(
@@ -418,17 +439,17 @@ private fun EditPreviewBar(
                     .background(MomoPrimaryGradient)
             )
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 7.dp),
+                    .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
                     text = "Editing message",
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = MomoRedLight,
                     maxLines = 1,
@@ -437,15 +458,15 @@ private fun EditPreviewBar(
                     )
                 )
 
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(2.5.dp))
 
                 EmojiText(
                     text = message.text.ifBlank { if (message.mediaType == 2) "Video" else "Photo" },
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    color = Color.White.copy(alpha = 0.82f),
-                    lineHeight = 16.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                    lineHeight = 17.sp,
                     style = TextStyle(
                         platformStyle = PlatformTextStyle(includeFontPadding = false)
                     )
@@ -467,7 +488,7 @@ private fun EditPreviewBar(
                 Icon(
                     imageVector = CloseIcon,
                     contentDescription = "Cancel Edit",
-                    tint = Color.White.copy(alpha = 0.65f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     modifier = Modifier.size(17.dp)
                 )
             }
@@ -483,8 +504,15 @@ private fun ReplyPreviewBar(
     onCancelReply: () -> Unit
 ) {
     val context = LocalContext.current
+    val (inputSurfaceColor, inputBorderColor) = rememberAdaptiveInputColors()
+    val isLightSurface = MaterialTheme.colorScheme.background.luminance() >= 0.5f
+
     val isMyMessage = message.senderId == myCode
-    val accentColor = if (isMyMessage) MomoRedLight else AquaMintColor
+    val accentColor = when {
+        isMyMessage -> MomoRedLight
+        isLightSurface -> Color(0xFF00897B)
+        else -> AquaMintColor
+    }
     val senderName = if (isMyMessage) "You" else partnerDisplayName
 
     val isMedia = message.mediaType > 0
@@ -521,12 +549,12 @@ private fun ReplyPreviewBar(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = DarkInputSurfaceColor,
+            .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = inputSurfaceColor,
         border = BorderStroke(
             width = 1.dp,
-            color = DarkInputBorderColor
+            color = inputBorderColor
         )
     ) {
         Row(
@@ -542,17 +570,17 @@ private fun ReplyPreviewBar(
                     .background(accentColor)
             )
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 7.dp),
+                    .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
                     text = senderName,
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = accentColor,
                     maxLines = 1,
@@ -561,15 +589,15 @@ private fun ReplyPreviewBar(
                     )
                 )
 
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(2.5.dp))
 
                 EmojiText(
                     text = previewText,
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    color = Color.White.copy(alpha = 0.82f),
-                    lineHeight = 16.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                    lineHeight = 17.sp,
                     style = TextStyle(
                         platformStyle = PlatformTextStyle(includeFontPadding = false)
                     )
@@ -580,8 +608,8 @@ private fun ReplyPreviewBar(
                 Box(
                     modifier = Modifier
                         .padding(end = 6.dp)
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(7.dp))
                         .background(Color.Black.copy(alpha = 0.35f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -597,7 +625,7 @@ private fun ReplyPreviewBar(
                     if (message.mediaType == 2) {
                         Box(
                             modifier = Modifier
-                                .size(18.dp)
+                                .size(19.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.55f)),
                             contentAlignment = Alignment.Center
@@ -606,7 +634,7 @@ private fun ReplyPreviewBar(
                                 imageVector = InputPlayIcon,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(11.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     }
@@ -626,7 +654,7 @@ private fun ReplyPreviewBar(
                 Icon(
                     imageVector = CloseIcon,
                     contentDescription = "Cancel Reply",
-                    tint = Color.White.copy(alpha = 0.65f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     modifier = Modifier.size(17.dp)
                 )
             }
