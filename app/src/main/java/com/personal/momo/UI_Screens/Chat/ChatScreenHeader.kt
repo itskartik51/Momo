@@ -32,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -244,19 +243,6 @@ internal fun ChatTopHeader(
     onAvatarClick: () -> Unit,
     onBack: () -> Unit
 ) {
-    var dotCount by remember { mutableIntStateOf(1) }
-
-    LaunchedEffect(isTyping) {
-        if (isTyping) {
-            while (true) {
-                delay(350L)
-                dotCount = if (dotCount >= 3) 1 else dotCount + 1
-            }
-        } else {
-            dotCount = 1
-        }
-    }
-
     val onlineSubtitleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
     val offlineSubtitleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
 
@@ -346,41 +332,7 @@ internal fun ChatTopHeader(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
-                if (isTyping) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "online",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = onlineSubtitleColor,
-                            style = TextStyle(
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 16.sp
-                            )
-                        )
-                        Text(
-                            text = "  •  ",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
-                            style = TextStyle(
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 16.sp
-                            )
-                        )
-                        Text(
-                            text = "typing${".".repeat(dotCount)}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = onlineSubtitleColor,
-                            style = TextStyle(
-                                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 16.sp
-                            )
-                        )
-                    }
-                } else if (inChat) {
+                if (inChat || isTyping) {
                     Text(
                         text = "online",
                         fontSize = 13.sp,
