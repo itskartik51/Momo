@@ -1,14 +1,21 @@
 package com.personal.momo.UI_Screens.Chat
 
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +69,8 @@ import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.MomoRedLight
 import com.personal.momo.UI_Screens.bounceClick
+import java.io.File
+import java.util.UUID
 
 private val InputSmileIcon: ImageVector by lazy {
     ImageVector.Builder(
@@ -184,6 +193,7 @@ private fun rememberAdaptiveInputColors(): Pair<Color, Color> {
     return containerColor to borderColor
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatInputBar(
     textFieldValue: TextFieldValue,
@@ -199,11 +209,45 @@ internal fun ChatInputBar(
     partnerDisplayName: String,
     onCameraClick: () -> Unit,
     onGalleryClick: () -> Unit,
+    onStickerReceived: (Uri) -> Unit = {},
     onSend: () -> Unit
 ) {
+    val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val (inputSurfaceColor, inputBorderColor) = rememberAdaptiveInputColors()
+
+    // Enables Gboard / keyboard rich-content (stickers & GIFs) and auto-sends immediately
+    val stickerContentReceiver = remember(context, onStickerReceived) {
+        ReceiveContentListener { transferableContent ->
+            if (!transferableContent.hasMediaType(MediaType.Image)) {
+                return@ReceiveContentListener transferableContent
+            }
+            transferableContent.consume { item ->
+                val uri = item.uri
+                if (uri != null) {
+                    try {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            val cacheDir = File(context.cacheDir, "keyboard_stickers").apply {
+                                if (!exists()) mkdirs()
+                            }
+                            val tempFile = File(cacheDir, "KB_STK_${UUID.randomUUID().toString().take(8)}.webp")
+                            tempFile.writeBytes(bytes)
+                            onStickerReceived(Uri.fromFile(tempFile))
+                            true
+                        } else {
+                            false
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+    }
 
     LaunchedEffect(replyingToMessage, editingMessage) {
         if (replyingToMessage != null || editingMessage != null) {
@@ -314,7 +358,8 @@ internal fun ChatInputBar(
                         onValueChange = onTextFieldValueChange,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusRequester(focusRequester),
+                            .focusRequester(focusRequester)
+                            .contentReceiver(stickerContentReceiver),
                         textStyle = TextStyle(
                             fontSize = 16.5.sp,
                             lineHeight = 21.sp,
@@ -515,22 +560,27 @@ private fun ReplyPreviewBar(
     }
     val senderName = if (isMyMessage) "You" else partnerDisplayName
 
+    val isSticker = message.mediaType == 3
     val isMedia = message.mediaType > 0
     val previewText = when {
+        message.mediaType == 3 -> "Sticker"
         message.mediaType == 1 -> if (message.text.isNotBlank()) "Photo: ${message.text}" else "Photo"
         message.mediaType == 2 -> if (message.text.isNotBlank()) "Video: ${message.text}" else "Video"
         else -> message.text.ifBlank { "Message" }
     }
 
-    val mediaFile = remember(message.localPath) {
+    val mediaFile = remember(message.localPath, message.fileId) {
         val path = message.localPath
-        if (path.isNullOrBlank()) null
-        else {
+        if (!path.isNullOrBlank()) {
             MediaRenderCache.getFile(path) ?: run {
                 val resolved = MomoStorage.resolveLocalMediaFile(context, path)
                 if (resolved != null) MediaRenderCache.putFile(path, resolved)
                 resolved
             }
+        } else if (isSticker) {
+            MomoStorage.findStickerFileById(context, message.fileId)
+        } else {
+            null
         }
     }
 
@@ -610,7 +660,7 @@ private fun ReplyPreviewBar(
                         .padding(end = 6.dp)
                         .size(40.dp)
                         .clip(RoundedCornerShape(7.dp))
-                        .background(Color.Black.copy(alpha = 0.35f)),
+                        .background(if (isSticker) Color.Transparent else Color.Black.copy(alpha = 0.35f)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (mediaFile != null || blurBitmap != null) {
@@ -618,7 +668,7 @@ private fun ReplyPreviewBar(
                             model = mediaFile ?: blurBitmap,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
+                            contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop
                         )
                     }
 
