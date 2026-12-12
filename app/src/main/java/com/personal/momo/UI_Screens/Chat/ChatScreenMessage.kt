@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -173,6 +175,8 @@ internal fun MessageBubbleRow(
     isSelected: Boolean,
     isHighlighted: Boolean,
     isSelectionMode: Boolean,
+    shouldAnimateEntry: Boolean = false,
+    onEntryAnimationFinished: (String) -> Unit = {},
     isFirstInSenderGroup: Boolean = true,
     isLastInGroup: Boolean,
     isLastInSenderGroup: Boolean = isLastInGroup,
@@ -189,9 +193,28 @@ internal fun MessageBubbleRow(
     val coroutineScope = rememberCoroutineScope()
 
     val triggerThresholdPx = with(density) { 45.dp.toPx() }
+    val entrySlideOffsetPx = with(density) { 14.dp.toPx() }
 
     val offsetX = remember { Animatable(0f) }
     var isTriggered by remember { mutableStateOf(false) }
+
+    // Single-layer GPU entry animation (scale + upward slide + fade) anchored at bottom corner
+    val entryProgress = remember(message.id) {
+        Animatable(if (shouldAnimateEntry) 0f else 1f)
+    }
+
+    LaunchedEffect(message.id, shouldAnimateEntry) {
+        if (shouldAnimateEntry && entryProgress.value < 1f) {
+            entryProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = 230,
+                    easing = FastOutSlowInEasing
+                )
+            )
+            onEntryAnimationFinished(message.id)
+        }
+    }
 
     val bubbleShape = remember(isOutgoing, isFirstInSenderGroup) {
         WhatsAppBubbleShape(
@@ -383,17 +406,51 @@ internal fun MessageBubbleRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isFloatingEmoji) {
-                FloatingEmojiContent(
-                    text = message.text.trim(),
-                    emojiCount = pureEmojiCount,
-                    isOutgoing = isOutgoing,
-                    isLastInGroup = isLastInGroup,
-                    formattedTime = formattedTime,
-                    status = message.status
-                )
+                Box(
+                    modifier = Modifier
+                        .wrapContentSize()
+                        .graphicsLayer {
+                            val p = entryProgress.value
+                            if (p < 1f) {
+                                val scale = 0.80f + (0.20f * p)
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = (p * 1.45f).coerceIn(0f, 1f)
+                                translationY = entrySlideOffsetPx * (1f - p)
+                                transformOrigin = TransformOrigin(
+                                    pivotFractionX = if (isOutgoing) 1f else 0f,
+                                    pivotFractionY = 1f
+                                )
+                            }
+                        }
+                ) {
+                    FloatingEmojiContent(
+                        text = message.text.trim(),
+                        emojiCount = pureEmojiCount,
+                        isOutgoing = isOutgoing,
+                        isLastInGroup = isLastInGroup,
+                        formattedTime = formattedTime,
+                        status = message.status
+                    )
+                }
             } else {
                 Box(
-                    modifier = Modifier.wrapContentSize()
+                    modifier = Modifier
+                        .wrapContentSize()
+                        .graphicsLayer {
+                            val p = entryProgress.value
+                            if (p < 1f) {
+                                val scale = 0.82f + (0.18f * p)
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = (p * 1.45f).coerceIn(0f, 1f)
+                                translationY = entrySlideOffsetPx * (1f - p)
+                                transformOrigin = TransformOrigin(
+                                    pivotFractionX = if (isOutgoing) 1f else 0f,
+                                    pivotFractionY = 1f
+                                )
+                            }
+                        }
                 ) {
                     Surface(
                         modifier = Modifier.widthIn(max = 304.dp),
