@@ -1,7 +1,10 @@
 package com.personal.momo.UI_Screens.Chat
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -53,6 +57,7 @@ object ChatEngine {
     @Volatile
     private var isChatScreenActive = false
 
+    // [COMPANION] Tracks whether connected Guest device currently has ChatScreen open
     @Volatile
     private var isCompanionGuestInChat = false
 
@@ -79,6 +84,7 @@ object ChatEngine {
 
     fun isChatScreenActive(): Boolean = isChatScreenActive || isCompanionGuestInChat
 
+    // [COMPANION] Guest RAM flow updaters
     fun applyGuestPartnerPresence(presence: PartnerPresence) {
         _partnerPresenceFlow.value = presence
     }
@@ -87,6 +93,7 @@ object ChatEngine {
         _mediaProgressFlow.value = progressMap
     }
 
+    // [COMPANION] Host presence sync when Guest opens or closes ChatScreen
     fun setPresenceFromCompanion(context: Context, guestInChat: Boolean) {
         if (CompanionSessionStore.isGuestMode) return
         val appContext = context.applicationContext
@@ -186,12 +193,14 @@ object ChatEngine {
     }
 
     fun startEngine(context: Context) {
+        // [COMPANION] Guest mode never connects to Firebase
         if (CompanionSessionStore.isGuestMode) return
 
         val appContext = context.applicationContext
         appContextRef = appContext
 
         CacheManager.getAppUserId(appContext)
+        MomoStorage.getStickersDir(appContext)
 
         if (isEngineRunning) {
             val currentCode = getMySenderCode(appContext)
@@ -418,78 +427,6 @@ object ChatEngine {
         }
     }
 
-    fun sendStickerFile(
-        context: Context,
-        stickerFile: File,
-        replyToId: String? = null
-    ) {
-        if (!stickerFile.exists() || stickerFile.length() <= 0L) return
-        engineScope.launch {
-            val bytes = runCatching { stickerFile.readBytes() }.getOrNull() ?: return@launch
-            sendStickerBytes(context, bytes, replyToId)
-        }
-    }
-
-    fun sendStickerBytes(
-        context: Context,
-        stickerBytes: ByteArray,
-        replyToId: String? = null
-    ) {
-        if (stickerBytes.isEmpty()) return
-        if (CompanionSessionStore.isGuestMode) return
-
-        val appContext = context.applicationContext
-        appContextRef = appContext
-
-        val myCode = getMySenderCode(appContext)
-        val partnerCode = getPartnerSenderCode(appContext)
-        val messageId = UUID.randomUUID().toString()
-        val timestamp = System.currentTimeMillis()
-
-        engineScope.launch {
-            try {
-                val (stickerHash, localStickerFile) = MomoStorage.saveOrReuseStickerBytes(appContext, stickerBytes)
-                val relativeLocalPath = "Media/Stickers/${localStickerFile.name}"
-
-                val pendingMessage = ChatMessage(
-                    id = messageId,
-                    senderId = myCode,
-                    text = "",
-                    timestamp = timestamp,
-                    status = 0,
-                    replyToId = replyToId,
-                    mediaType = 3,
-                    fileId = stickerHash,
-                    localPath = relativeLocalPath,
-                    fileSize = localStickerFile.length()
-                )
-                ChatRepository.saveMessage(appContext, pendingMessage)
-
-                val encResult = MediaCrypto.encryptFile(appContext, localStickerFile)
-                val readyMessage = pendingMessage.copy(
-                    cryptoKey = encResult.base64Key,
-                    cryptoIv = encResult.base64Iv
-                )
-                ChatRepository.saveMessage(appContext, readyMessage)
-
-                val uploadResult = FirebaseMediaManager.uploadEncryptedMedia(
-                    encryptedFile = encResult.encryptedFile,
-                    fileId = stickerHash
-                )
-
-                if (encResult.encryptedFile.exists()) {
-                    encResult.encryptedFile.delete()
-                }
-
-                if (uploadResult.isSuccess) {
-                    pushToFirebaseQueue(appContext, readyMessage, partnerCode)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-    }
-
     fun editMessage(
         context: Context,
         messageId: String,
@@ -598,6 +535,144 @@ object ChatEngine {
         }
     }
 
+    /**
+     * Sends a sticker (mediaType = 3) from either an existing local sticker file
+     * or a keyboard/content URI (such as Gboard sticker insertion).
+     * Deduplicates via SHA-256 hash so repeated stickers never create duplicate files.
+     */
+    fun sendStickerMessage(
+        context: Context,
+        stickerUri: Uri? = null,
+        stickerFile: File? = null,
+        replyToId: String? = null
+    ) {
+        if (CompanionSessionStore.isGuestMode) return
+        if (stickerUri == null && (stickerFile == null || !stickerFile.exists())) return
+
+        val appContext = context.applicationContext
+        appContextRef = appContext
+
+        val myCode = getMySenderCode(appContext)
+        val partnerCode = getPartnerSenderCode(appContext)
+        val messageId = UUID.randomUUID().toString()
+        val timestamp = System.currentTimeMillis()
+
+        engineScope.launch {
+            try {
+                val rawBytes: ByteArray = when {
+                    stickerFile != null && stickerFile.exists() -> stickerFile.readBytes()
+                    stickerUri != null -> {
+                        appContext.contentResolver.openInputStream(stickerUri)?.use { input ->
+                            input.readBytes()
+                        } ?: throw IllegalArgumentException("Cannot open stream for stickerUri: $stickerUri")
+                    }
+                    else -> return@launch
+                }
+
+                if (rawBytes.isEmpty()) return@launch
+
+                val normalizedBytes = normalizeToWebpBytesIfNeeded(rawBytes)
+                val (dedupFile, stickerFileId) = MomoStorage.saveOrGetDeduplicatedSticker(
+                    context = appContext,
+                    stickerBytes = normalizedBytes
+                )
+                val relativeLocalPath = "Media/Stickers/${dedupFile.name}"
+
+                val pendingMessage = ChatMessage(
+                    id = messageId,
+                    senderId = myCode,
+                    text = "",
+                    timestamp = timestamp,
+                    status = 0,
+                    replyToId = replyToId,
+                    replyToText = null,
+                    replyToSenderId = null,
+                    mediaType = 3,
+                    fileId = stickerFileId,
+                    cryptoKey = null,
+                    cryptoIv = null,
+                    localPath = relativeLocalPath,
+                    fileSize = dedupFile.length(),
+                    blurPreview = null
+                )
+                ChatRepository.saveMessage(appContext, pendingMessage)
+
+                val encResult = MediaCrypto.encryptFile(appContext, dedupFile)
+                val readyMessage = pendingMessage.copy(
+                    cryptoKey = encResult.base64Key,
+                    cryptoIv = encResult.base64Iv
+                )
+                ChatRepository.saveMessage(appContext, readyMessage)
+
+                val uploadResult = FirebaseMediaManager.uploadEncryptedMedia(
+                    encryptedFile = encResult.encryptedFile,
+                    fileId = stickerFileId
+                )
+
+                if (encResult.encryptedFile.exists()) {
+                    encResult.encryptedFile.delete()
+                }
+
+                if (uploadResult.isSuccess) {
+                    pushToFirebaseQueue(appContext, readyMessage, partnerCode)
+                } else {
+                    uploadResult.exceptionOrNull()?.printStackTrace()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    private fun normalizeToWebpBytesIfNeeded(rawBytes: ByteArray): ByteArray {
+        val isWebp = rawBytes.size >= 12 &&
+            rawBytes[0] == 'R'.code.toByte() &&
+            rawBytes[1] == 'I'.code.toByte() &&
+            rawBytes[2] == 'F'.code.toByte() &&
+            rawBytes[3] == 'F'.code.toByte() &&
+            rawBytes[8] == 'W'.code.toByte() &&
+            rawBytes[9] == 'E'.code.toByte() &&
+            rawBytes[10] == 'B'.code.toByte() &&
+            rawBytes[11] == 'P'.code.toByte()
+
+        val isGif = rawBytes.size >= 6 &&
+            rawBytes[0] == 'G'.code.toByte() &&
+            rawBytes[1] == 'I'.code.toByte() &&
+            rawBytes[2] == 'F'.code.toByte()
+
+        if (isWebp || isGif) {
+            return rawBytes
+        }
+
+        return try {
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return rawBytes
+            val maxDim = 512
+            val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val newW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val newH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, newW, newH, true).also {
+                    if (it != decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            val out = ByteArrayOutputStream()
+            @Suppress("DEPRECATION")
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                Bitmap.CompressFormat.WEBP
+            }
+            scaled.compress(format, 88, out)
+            scaled.recycle()
+            out.toByteArray().takeIf { it.isNotEmpty() } ?: rawBytes
+        } catch (_: Exception) {
+            rawBytes
+        }
+    }
+
     fun sendMediaMessage(
         context: Context,
         mediaUri: Uri,
@@ -607,6 +682,15 @@ object ChatEngine {
         replyToText: String? = null,
         replyToSenderId: Int? = null
     ) {
+        if (mediaType == 3) {
+            sendStickerMessage(
+                context = context,
+                stickerUri = mediaUri,
+                replyToId = replyToId
+            )
+            return
+        }
+
         if (CompanionSessionStore.isGuestMode) {
             CompanionClient.sendMediaMessage(
                 context = context,
@@ -813,15 +897,11 @@ object ChatEngine {
                 val activeNow = isChatScreenActive || isCompanionGuestInChat
                 val initialDeliveryStatus = if (activeNow) 3 else 2
 
-                // Deduplication check for incoming stickers (mType == 3)
-                var preResolvedStickerPath: String? = null
-                if (mType == 3 && !fId.isNullOrBlank()) {
-                    val existingSticker = File(MomoStorage.getStickersDir(context), "STK_${fId}.webp")
-                    if (existingSticker.exists() && existingSticker.length() > 0L) {
-                        runCatching { existingSticker.setLastModified(System.currentTimeMillis()) }
-                        preResolvedStickerPath = "Media/Stickers/${existingSticker.name}"
-                    }
-                }
+                val existingStickerFile = if (mType == 3) {
+                    MomoStorage.findStickerFileById(context, fId)
+                } else null
+
+                val preResolvedLocalPath = existingStickerFile?.let { "Media/Stickers/${it.name}" }
 
                 val incomingMessage = ChatMessage(
                     id = messageId,
@@ -836,7 +916,7 @@ object ChatEngine {
                     fileId = fId,
                     cryptoKey = cKey,
                     cryptoIv = cIv,
-                    localPath = preResolvedStickerPath,
+                    localPath = preResolvedLocalPath,
                     fileSize = fSize,
                     blurPreview = bPrev
                 )
@@ -846,14 +926,16 @@ object ChatEngine {
                     snapshot.ref.removeValue()
                     sendReceipt(senderCode, messageId, initialDeliveryStatus)
 
-                    if (!activeNow) {
-                        ChatNotificationManager.onIncomingMessage(context, myCode)
+                    if (mType == 3 && !fId.isNullOrEmpty()) {
+                        if (existingStickerFile != null) {
+                            FirebaseMediaManager.deleteMediaFromFirebase(fId)
+                        } else {
+                            downloadMediaMessage(context, incomingMessage)
+                        }
                     }
 
-                    if (mType == 3 && preResolvedStickerPath == null && !fId.isNullOrBlank()) {
-                        downloadStickerInBackground(context, incomingMessage)
-                    } else if (mType == 3 && preResolvedStickerPath != null && !fId.isNullOrBlank()) {
-                        FirebaseMediaManager.deleteMediaFromFirebase(fId)
+                    if (!activeNow) {
+                        ChatNotificationManager.onIncomingMessage(context, myCode)
                     }
                 }
             }
@@ -867,58 +949,6 @@ object ChatEngine {
         inboxRef = ref
         inboxListener = listener
         ref.addChildEventListener(listener)
-    }
-
-    private suspend fun downloadStickerInBackground(context: Context, message: ChatMessage) {
-        val appContext = context.applicationContext
-        val fileId = message.fileId ?: return
-        val cryptoKey = message.cryptoKey ?: return
-        val cryptoIv = message.cryptoIv ?: return
-
-        val targetStickerFile = File(MomoStorage.getStickersDir(appContext), "STK_${fileId}.webp")
-        val relativeLocalPath = "Media/Stickers/${targetStickerFile.name}"
-
-        if (targetStickerFile.exists() && targetStickerFile.length() > 0L) {
-            ChatRepository.saveMessage(appContext, message.copy(localPath = relativeLocalPath))
-            FirebaseMediaManager.deleteMediaFromFirebase(fileId)
-            return
-        }
-
-        val cacheFolder = File(appContext.cacheDir, "media_cache").apply {
-            if (!exists()) mkdirs()
-        }
-        val tempEncFile = File(cacheFolder, "TEMP_STK_${fileId}.enc")
-
-        try {
-            val downloadResult = FirebaseMediaManager.downloadEncryptedMedia(
-                fileId = fileId,
-                targetFile = tempEncFile
-            )
-
-            if (downloadResult.isSuccess && tempEncFile.exists() && tempEncFile.length() > 0L) {
-                MediaCrypto.decryptFile(
-                    context = appContext,
-                    encryptedFile = tempEncFile,
-                    base64Key = cryptoKey,
-                    base64Iv = cryptoIv,
-                    destinationFile = targetStickerFile
-                )
-
-                if (targetStickerFile.exists() && targetStickerFile.length() > 0L) {
-                    ChatRepository.saveMessage(
-                        appContext,
-                        message.copy(localPath = relativeLocalPath)
-                    )
-                    FirebaseMediaManager.deleteMediaFromFirebase(fileId)
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        } finally {
-            if (tempEncFile.exists()) {
-                tempEncFile.delete()
-            }
-        }
     }
 
     private fun listenForSyncActions(context: Context, myCode: Int) {
@@ -979,10 +1009,17 @@ object ChatEngine {
         val cryptoIv = message.cryptoIv ?: return
 
         if (message.mediaType == 3) {
-            engineScope.launch {
-                downloadStickerInBackground(appContext, message)
+            val alreadySavedSticker = MomoStorage.findStickerFileById(appContext, fileId)
+            if (alreadySavedSticker != null) {
+                engineScope.launch {
+                    ChatRepository.saveMessage(
+                        appContext,
+                        message.copy(localPath = "Media/Stickers/${alreadySavedSticker.name}")
+                    )
+                    FirebaseMediaManager.deleteMediaFromFirebase(fileId)
+                }
+                return
             }
-            return
         }
 
         if (_mediaProgressFlow.value.containsKey(message.id)) return
@@ -1006,12 +1043,29 @@ object ChatEngine {
                     updateMediaProgress(message.id, "Downloading", 1f)
                     delay(180L)
 
+                    val isSticker = message.mediaType == 3
                     val isVideo = message.mediaType == 2
-                    val extension = if (isVideo) "mp4" else "jpg"
-                    val fileName = "MEDIA_${UUID.randomUUID().toString().take(8)}.$extension"
-                    val targetDir = if (isVideo) MomoStorage.getVideosDir(appContext) else MomoStorage.getPhotosDir(appContext)
+                    val extension = when {
+                        isSticker -> "webp"
+                        isVideo -> "mp4"
+                        else -> "jpg"
+                    }
+                    val fileName = if (isSticker) {
+                        if (fileId.endsWith(".webp", ignoreCase = true)) fileId else "$fileId.webp"
+                    } else {
+                        "MEDIA_${UUID.randomUUID().toString().take(8)}.$extension"
+                    }
+                    val targetDir = when {
+                        isSticker -> MomoStorage.getStickersDir(appContext)
+                        isVideo -> MomoStorage.getVideosDir(appContext)
+                        else -> MomoStorage.getPhotosDir(appContext)
+                    }
                     val targetFile = File(targetDir, fileName)
-                    val relativeLocalPath = if (isVideo) "Media/Videos/$fileName" else "Media/Photos/$fileName"
+                    val relativeLocalPath = when {
+                        isSticker -> "Media/Stickers/$fileName"
+                        isVideo -> "Media/Videos/$fileName"
+                        else -> "Media/Photos/$fileName"
+                    }
 
                     MediaCrypto.decryptFile(
                         context = appContext,
