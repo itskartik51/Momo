@@ -1,6 +1,8 @@
 package com.personal.momo.UI_Screens.Chat
 
 import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -8,8 +10,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,11 +23,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,8 +48,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextLayoutResult
@@ -50,9 +63,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.personal.momo.UI_Screens.MomoRedLight
+import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.bounceClick
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 object KeyboardHeightHelper {
     private const val PREFS_NAME = "momo_keyboard_prefs"
@@ -134,6 +150,21 @@ internal fun EmojiText(
         style = style,
         onTextLayout = onTextLayout
     )
+}
+
+private val StickerTabIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "StickerTabIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M18.5 3h-13C4.12 3 3 4.12 3 5.5v13C3 19.88 4.12 21 5.5 21H14l7-7V5.5C21 4.12 19.88 3 18.5 3zM9 9.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5-1.5-.67-1.5-1.5.67-1.5 1.5-1.5zm3 6.5c-1.84 0-3.41-1.08-4.13-2.64h8.26c-.72 1.56-2.29 2.64-4.13 2.64zm3-3.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-1.5 6.75V15c0-.83.67-1.5 1.5-1.5h4.25L13.5 19.25z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
 }
 
 private val RecentClockIcon: ImageVector by lazy {
@@ -407,30 +438,56 @@ private val CuratedCategories: List<NativeEmojiCategory> = listOf(
 fun ChatEmojiPicker(
     heightDp: Float,
     onEmojiClick: (String) -> Unit,
-    onBackspaceClick: () -> Unit
+    onBackspaceClick: () -> Unit,
+    onStickerClick: ((File) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
 
-    var selectedTabIndex by remember { mutableIntStateOf(0) }
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val pickerBgColor = if (isDarkTheme) Color(0xFF13151B) else MaterialTheme.colorScheme.surface
+    val headerBgColor = if (isDarkTheme) Color(0xFF181A22) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val railBgColor = if (isDarkTheme) Color(0xFF161820) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val activeAccentColor = if (isDarkTheme) Color.White else Color(0xFF111318)
+    val dividerColor = if (isDarkTheme) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+
+    val stickersEnabled = onStickerClick != null
+    val pageCount = if (stickersEnabled) 2 else 1
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
+
+    var selectedCategoryIndex by remember { mutableIntStateOf(0) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var recentEmojis by remember { mutableStateOf(RecentEmojiHelper.getRecentEmojis(context)) }
+    var savedStickers by remember { mutableStateOf<List<File>>(emptyList()) }
 
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = 0)
-    val tabRowState = rememberLazyListState()
+    val emojiListState = rememberLazyListState(initialFirstVisibleItemIndex = 0)
+    val categoryRailState = rememberLazyListState()
+    val stickerLoader = remember(context) { MediaRenderCache.getStickerImageLoader(context) }
 
+    val leftRailWidth = 42.dp
     val screenWidth = configuration.screenWidthDp.dp
-    val itemSlotWidth = remember(screenWidth) { (screenWidth - 16.dp) / 7f }
+    val emojiItemSlotWidth = remember(screenWidth) {
+        ((screenWidth - leftRailWidth - 13.dp) / 7f).coerceAtLeast(32.dp)
+    }
 
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex }
+    LaunchedEffect(stickersEnabled, pagerState.currentPage) {
+        if (stickersEnabled) {
+            val loaded = withContext(Dispatchers.IO) {
+                MomoStorage.getSavedStickers(context)
+            }
+            savedStickers = loaded
+        }
+    }
+
+    LaunchedEffect(emojiListState) {
+        snapshotFlow { emojiListState.firstVisibleItemIndex }
             .collect { visibleIndex ->
                 if (!isProgrammaticScroll) {
                     val targetTab = visibleIndex.coerceIn(0, CategoryTabsMeta.lastIndex)
-                    if (selectedTabIndex != targetTab) {
-                        selectedTabIndex = targetTab
-                        tabRowState.animateScrollToItem((targetTab - 2).coerceAtLeast(0))
+                    if (selectedCategoryIndex != targetTab) {
+                        selectedCategoryIndex = targetTab
+                        categoryRailState.animateScrollToItem((targetTab - 2).coerceAtLeast(0))
                     }
                 }
             }
@@ -440,184 +497,365 @@ fun ChatEmojiPicker(
         modifier = Modifier
             .fillMaxWidth()
             .height(heightDp.dp)
-            .background(Color(0xFF13151B))
+            .background(pickerBgColor)
             .border(
                 width = 0.8.dp,
-                color = Color.White.copy(alpha = 0.08f)
+                color = dividerColor
             )
             .navigationBarsPadding()
     ) {
+        // Top Bar: Emoji Icon & Sticker Icon (swipeable/clickable) + Backspace
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(44.dp)
-                .background(Color(0xFF181A22)),
+                .background(headerBgColor),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LazyRow(
-                state = tabRowState,
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxHeight()
+                    .padding(start = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                itemsIndexed(CategoryTabsMeta) { index, (title, icon) ->
-                    val isSelected = selectedTabIndex == index
+                val isEmojiTabSelected = pagerState.currentPage == 0
+                val emojiTabScale by animateFloatAsState(
+                    targetValue = if (isEmojiTabSelected) 1.12f else 1.0f,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "EmojiTabScale"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .padding(horizontal = 14.dp)
+                        .bounceClick(scaleDown = 0.90f) {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(0)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = TabSmileIcon,
+                        contentDescription = "Emojis",
+                        tint = if (isEmojiTabSelected) activeAccentColor else activeAccentColor.copy(alpha = 0.42f),
+                        modifier = Modifier
+                            .size(21.dp)
+                            .graphicsLayer {
+                                scaleX = emojiTabScale
+                                scaleY = emojiTabScale
+                            }
+                    )
+
+                    if (isEmojiTabSelected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .height(2.5.dp)
+                                .width(22.dp)
+                                .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                                .background(activeAccentColor)
+                        )
+                    }
+                }
+
+                if (stickersEnabled) {
+                    val isStickerTabSelected = pagerState.currentPage == 1
+                    val stickerTabScale by animateFloatAsState(
+                        targetValue = if (isStickerTabSelected) 1.12f else 1.0f,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "StickerTabScale"
+                    )
+
                     Box(
                         modifier = Modifier
                             .height(44.dp)
-                            .padding(horizontal = 11.dp)
+                            .padding(horizontal = 14.dp)
                             .bounceClick(scaleDown = 0.90f) {
-                                selectedTabIndex = index
-                                isProgrammaticScroll = true
                                 coroutineScope.launch {
-                                    tabRowState.animateScrollToItem((index - 2).coerceAtLeast(0))
-                                    listState.animateScrollToItem(index)
-                                    isProgrammaticScroll = false
+                                    pagerState.animateScrollToPage(1)
                                 }
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = icon,
-                            contentDescription = title,
-                            tint = if (isSelected) MomoRedLight else Color.White.copy(alpha = 0.45f),
-                            modifier = Modifier.size(20.dp)
+                            imageVector = StickerTabIcon,
+                            contentDescription = "Stickers",
+                            tint = if (isStickerTabSelected) activeAccentColor else activeAccentColor.copy(alpha = 0.42f),
+                            modifier = Modifier
+                                .size(21.dp)
+                                .graphicsLayer {
+                                    scaleX = stickerTabScale
+                                    scaleY = stickerTabScale
+                                }
                         )
 
-                        if (isSelected) {
+                        if (isStickerTabSelected) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .height(2.5.dp)
                                     .width(22.dp)
                                     .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                                    .background(MomoRedLight)
+                                    .background(activeAccentColor)
                             )
                         }
                     }
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .height(22.dp)
-                    .width(1.dp)
-                    .background(Color.White.copy(alpha = 0.12f))
-            )
-
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .bounceClick(scaleDown = 0.88f) {
-                        onBackspaceClick()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = EmojiBackspaceIcon,
-                    contentDescription = "Backspace",
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(20.dp)
+            if (pagerState.currentPage == 0) {
+                Box(
+                    modifier = Modifier
+                        .height(22.dp)
+                        .width(1.dp)
+                        .background(dividerColor)
                 )
+
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .bounceClick(scaleDown = 0.88f) {
+                            onBackspaceClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = EmojiBackspaceIcon,
+                        contentDescription = "Backspace",
+                        tint = activeAccentColor.copy(alpha = 0.85f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
-        LazyColumn(
-            state = listState,
+        HorizontalPager(
+            state = pagerState,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp)
-        ) {
-            item(key = "section_recent") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Frequently Used",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.50f),
-                        modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 4.dp)
+                .fillMaxWidth()
+                .weight(1f)
+        ) { page ->
+            if (page == 0) {
+                // Page 0: Left Vertical Category Column + Right Emoji Grid
+                Row(
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    LazyColumn(
+                        state = categoryRailState,
+                        modifier = Modifier
+                            .width(leftRailWidth)
+                            .fillMaxHeight()
+                            .background(railBgColor),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        itemsIndexed(CategoryTabsMeta) { index, (title, icon) ->
+                            val isSelected = selectedCategoryIndex == index
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (isSelected) 1.15f else 1.0f,
+                                animationSpec = tween(durationMillis = 150),
+                                label = "CategoryIconScale"
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(36.dp)
+                                    .bounceClick(scaleDown = 0.90f) {
+                                        selectedCategoryIndex = index
+                                        isProgrammaticScroll = true
+                                        coroutineScope.launch {
+                                            categoryRailState.animateScrollToItem((index - 2).coerceAtLeast(0))
+                                            emojiListState.animateScrollToItem(index)
+                                            isProgrammaticScroll = false
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .width(3.dp)
+                                            .height(20.dp)
+                                            .clip(RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp))
+                                            .background(activeAccentColor)
+                                    )
+                                }
+
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = title,
+                                    tint = if (isSelected) activeAccentColor else activeAccentColor.copy(alpha = 0.42f),
+                                    modifier = Modifier
+                                        .size(19.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(1.dp)
+                            .background(dividerColor)
                     )
 
-                    if (recentEmojis.isNotEmpty()) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            maxItemsInEachRow = 7,
-                            horizontalArrangement = Arrangement.Start
-                        ) {
-                            recentEmojis.forEach { emojiStr ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(itemSlotWidth)
-                                        .bounceClick(scaleDown = 0.88f) {
-                                            onEmojiClick(emojiStr)
-                                            RecentEmojiHelper.recordEmoji(context, emojiStr)
-                                            recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
+                    LazyColumn(
+                        state = emojiListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(horizontal = 6.dp)
+                    ) {
+                        item(key = "section_recent") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Frequently Used",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = activeAccentColor.copy(alpha = 0.50f),
+                                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 4.dp)
+                                )
+
+                                if (recentEmojis.isNotEmpty()) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        maxItemsInEachRow = 7,
+                                        horizontalArrangement = Arrangement.Start
+                                    ) {
+                                        recentEmojis.forEach { emojiStr ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(emojiItemSlotWidth)
+                                                    .bounceClick(scaleDown = 0.88f) {
+                                                        onEmojiClick(emojiStr)
+                                                        RecentEmojiHelper.recordEmoji(context, emojiStr)
+                                                        recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = emojiStr,
+                                                    fontSize = 26.sp,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
                                     Text(
-                                        text = emojiStr,
-                                        fontSize = 28.sp,
-                                        textAlign = TextAlign.Center
+                                        text = "No recent emojis",
+                                        fontSize = 12.sp,
+                                        color = activeAccentColor.copy(alpha = 0.35f),
+                                        modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 12.dp)
                                     )
                                 }
                             }
                         }
-                    } else {
-                        Text(
-                            text = "No recent emojis",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 12.dp)
-                        )
-                    }
-                }
-            }
 
-            itemsIndexed(CuratedCategories, key = { _, cat -> cat.title }) { _, category ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                ) {
-                    Text(
-                        text = category.title,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.50f),
-                        modifier = Modifier.padding(top = 12.dp, bottom = 6.dp, start = 4.dp)
-                    )
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        maxItemsInEachRow = 7,
-                        horizontalArrangement = Arrangement.Start
-                    ) {
-                        category.emojis.forEach { emojiStr ->
-                            Box(
+                        itemsIndexed(CuratedCategories, key = { _, cat -> cat.title }) { _, category ->
+                            Column(
                                 modifier = Modifier
-                                    .size(itemSlotWidth)
-                                    .bounceClick(scaleDown = 0.88f) {
-                                        onEmojiClick(emojiStr)
-                                        RecentEmojiHelper.recordEmoji(context, emojiStr)
-                                        recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
-                                    },
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
                             ) {
                                 Text(
-                                    text = emojiStr,
-                                    fontSize = 28.sp,
-                                    textAlign = TextAlign.Center
+                                    text = category.title,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = activeAccentColor.copy(alpha = 0.50f),
+                                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp, start = 4.dp)
+                                )
+
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    maxItemsInEachRow = 7,
+                                    horizontalArrangement = Arrangement.Start
+                                ) {
+                                    category.emojis.forEach { emojiStr ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(emojiItemSlotWidth)
+                                                .bounceClick(scaleDown = 0.88f) {
+                                                    onEmojiClick(emojiStr)
+                                                    RecentEmojiHelper.recordEmoji(context, emojiStr)
+                                                    recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = emojiStr,
+                                                fontSize = 26.sp,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                    }
+                }
+            } else {
+                // Page 1: Saved Stickers from Media/Stickers folder (instant send on tap)
+                if (savedStickers.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No stickers yet.\nSend any sticker from Gboard to save it here.",
+                            fontSize = 13.sp,
+                            color = activeAccentColor.copy(alpha = 0.48f),
+                            textAlign = TextAlign.Center,
+                            lineHeight = 18.sp
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(savedStickers, key = { it.absolutePath }) { stickerFile ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .bounceClick(scaleDown = 0.90f) {
+                                        onStickerClick?.invoke(stickerFile)
+                                    }
+                                    .padding(4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = stickerFile,
+                                    imageLoader = stickerLoader,
+                                    contentDescription = "Sticker",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit
                                 )
                             }
                         }
                     }
                 }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
