@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -125,6 +126,35 @@ fun ChatScreen(
     val messagesList by ChatRepository.messagesFlow.collectAsState()
     val reversedMessages = remember(messagesList) { messagesList.asReversed() }
     val messageMap = remember(messagesList) { messagesList.associateBy { it.id } }
+
+    // Track live newly sent/received message IDs so initial chat history loads without animation
+    var knownMessageIds by remember { mutableStateOf<Set<String>?>(null) }
+    var animatingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(messagesList) {
+        val currentIds = messagesList.map { it.id }.toSet()
+        val baseline = knownMessageIds
+        if (baseline == null) {
+            if (currentIds.isNotEmpty()) {
+                knownMessageIds = currentIds
+            } else {
+                delay(250L)
+                if (knownMessageIds == null) {
+                    knownMessageIds = emptySet()
+                }
+            }
+        } else {
+            val addedIds = currentIds - baseline
+            knownMessageIds = currentIds
+            if (addedIds.isNotEmpty() && addedIds.size <= 3) {
+                val newestThreeIds = messagesList.takeLast(3).map { it.id }.toSet()
+                val liveBottomAdded = addedIds.intersect(newestThreeIds)
+                if (liveBottomAdded.isNotEmpty()) {
+                    animatingMessageIds = animatingMessageIds + liveBottomAdded
+                }
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -598,6 +628,7 @@ fun ChatScreen(
                         val isOutgoing = message.senderId == myCode
                         val isSelected = selectedMessageIds.contains(message.id)
                         val isHighlighted = message.id == highlightedMessageId
+                        val shouldAnimateEntry = animatingMessageIds.contains(message.id)
                         val replyToMsg = message.replyToId?.let { messageMap[it] }
 
                         val replyToStatus = remember(message.replyToId, myStatuses, partnerStatuses) {
@@ -623,7 +654,19 @@ fun ChatScreen(
                         val isLastInSenderGroup = !isNextSameSender
 
                         Column(
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    placementSpec = tween(
+                                        durationMillis = 230,
+                                        easing = FastOutSlowInEasing
+                                    ),
+                                    fadeOutSpec = tween(
+                                        durationMillis = 160,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                )
                         ) {
                             if (isFirstInDay) {
                                 val dateHeaderText = remember(message.timestamp) {
@@ -651,6 +694,10 @@ fun ChatScreen(
                                 isSelected = isSelected,
                                 isHighlighted = isHighlighted,
                                 isSelectionMode = isSelectionMode,
+                                shouldAnimateEntry = shouldAnimateEntry,
+                                onEntryAnimationFinished = { finishedId ->
+                                    animatingMessageIds = animatingMessageIds - finishedId
+                                },
                                 isFirstInSenderGroup = isFirstInSenderGroup,
                                 isLastInGroup = isLastInGroup,
                                 isLastInSenderGroup = isLastInSenderGroup,
