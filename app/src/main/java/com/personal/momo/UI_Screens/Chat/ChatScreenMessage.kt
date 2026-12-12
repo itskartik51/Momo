@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -70,14 +71,14 @@ import kotlin.math.abs
 
 private val MomoCrimsonHighlightBase = Color(0xFFFF2E63)
 private val TailExtensionWidth = 6.dp
-private val BubbleCornerRadius = 12.dp
+private val BubbleCornerRadius = 17.dp
 
 internal class WhatsAppBubbleShape(
     private val isOutgoing: Boolean,
     private val hasTail: Boolean,
     private val cornerRadius: Dp = BubbleCornerRadius,
     private val tailWidth: Dp = TailExtensionWidth,
-    private val tailHeight: Dp = 10.dp
+    private val tailHeight: Dp = 11.dp
 ) : Shape {
     override fun createOutline(
         size: Size,
@@ -87,10 +88,10 @@ internal class WhatsAppBubbleShape(
         val w = size.width
         val h = size.height
         val tw = if (hasTail) with(density) { tailWidth.toPx() } else 0f
-        val th = with(density) { tailHeight.toPx() }.coerceAtMost(h * 0.65f)
         val bodyWidth = (w - tw).coerceAtLeast(1f)
         val r = with(density) { cornerRadius.toPx() }.coerceAtMost(minOf(bodyWidth / 2f, h / 2f))
-        val tipR = with(density) { 2.dp.toPx() }
+        val th = with(density) { tailHeight.toPx() }.coerceAtMost((h - r).coerceAtLeast(h * 0.35f))
+        val tipR = with(density) { 2.2.dp.toPx() }
 
         val path = Path().apply {
             if (!hasTail) {
@@ -229,7 +230,7 @@ internal fun MessageBubbleRow(
     }
 
     val hasReactions = message.reactions.isNotEmpty()
-    val baseBottomSpacing = if (isLastInSenderGroup) 8.dp else 2.5.dp
+    val baseBottomSpacing = if (isLastInSenderGroup) 8.5.dp else 2.5.dp
     val bottomSpacing = if (hasReactions) baseBottomSpacing + 14.dp else baseBottomSpacing
 
     val isStatusReply = isStatusActive && (replyToStatus != null || message.replyToId?.startsWith("STATUS_") == true)
@@ -386,6 +387,7 @@ internal fun MessageBubbleRow(
                     text = message.text.trim(),
                     emojiCount = pureEmojiCount,
                     isOutgoing = isOutgoing,
+                    isLastInGroup = isLastInGroup,
                     formattedTime = formattedTime,
                     status = message.status
                 )
@@ -394,7 +396,7 @@ internal fun MessageBubbleRow(
                     modifier = Modifier.wrapContentSize()
                 ) {
                     Surface(
-                        modifier = Modifier.widthIn(max = 296.dp),
+                        modifier = Modifier.widthIn(max = 304.dp),
                         shape = bubbleShape,
                         color = if (isOutgoing) Color.Transparent else MaterialTheme.colorScheme.surface,
                         border = if (isOutgoing) null else BorderStroke(
@@ -450,7 +452,7 @@ internal fun MessageBubbleRow(
                             modifier = Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-12).dp else (if (isFirstInSenderGroup) 16.dp else 10.dp),
+                                    x = if (isOutgoing) (-14).dp else (if (isFirstInSenderGroup) 18.dp else 12.dp),
                                     y = 17.dp
                                 )
                                 .bounceClick(scaleDown = 0.90f) {
@@ -474,14 +476,21 @@ private fun ReactionBadge(
     val emojis = remember(reactions) { reactions.values.toList() }
     val distinctEmojis = remember(emojis) { emojis.distinct() }
     val isSingle = emojis.size == 1
+    val isLightBg = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
     val badgeBgColor = if (isOutgoing) {
         Color(0xFF38101E)
+    } else if (isLightBg) {
+        MaterialTheme.colorScheme.surface
     } else {
         Color(0xFF222634)
     }
 
-    val cutoutBorderColor = Color(0xFF0D0E15)
+    val cutoutBorderColor = if (isLightBg) {
+        MaterialTheme.colorScheme.background
+    } else {
+        Color(0xFF0D0E15)
+    }
 
     if (isSingle) {
         Box(
@@ -524,7 +533,7 @@ private fun ReactionBadge(
             Text(
                 text = badgeText,
                 fontSize = 12.5.sp,
-                color = Color.White,
+                color = if (isLightBg && !isOutgoing) MaterialTheme.colorScheme.onSurface else Color.White,
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -542,15 +551,23 @@ internal fun StatusReplySnippet(
     isOutgoing: Boolean,
     onClick: () -> Unit
 ) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     val containerBg = if (isOutgoing) {
         OutgoingDeepRoseBg
+    } else if (isLightSurface) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
     } else {
         Color.Black.copy(alpha = 0.28f)
+    }
+    val captionColor = if (isOutgoing || !isLightSurface) {
+        Color.White.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
     }
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(11.dp))
             .background(containerBg)
             .pointerInput(title, caption) {
                 detectTapGestures(
@@ -570,13 +587,13 @@ internal fun StatusReplySnippet(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 7.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                .padding(start = 9.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
                 .widthIn(min = 120.dp),
             verticalArrangement = Arrangement.Center
         ) {
             Text(
                 text = title,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = accentColor,
                 maxLines = 1,
@@ -586,15 +603,15 @@ internal fun StatusReplySnippet(
                 )
             )
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(2.5.dp))
 
             Text(
                 text = caption.ifBlank { "Status" },
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                color = Color.White.copy(alpha = 0.85f),
-                lineHeight = 16.sp,
+                color = captionColor,
+                lineHeight = 17.sp,
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 )
@@ -608,18 +625,19 @@ private fun FloatingEmojiContent(
     text: String,
     emojiCount: Int,
     isOutgoing: Boolean,
+    isLastInGroup: Boolean,
     formattedTime: String,
     status: Int
 ) {
     val emojiFontSize = when (emojiCount) {
-        1 -> 48.sp
-        2 -> 34.sp
-        else -> 26.sp
+        1 -> 50.sp
+        2 -> 36.sp
+        else -> 28.sp
     }
     val emojiLineHeight = when (emojiCount) {
-        1 -> 54.sp
-        2 -> 40.sp
-        else -> 32.sp
+        1 -> 56.sp
+        2 -> 42.sp
+        else -> 34.sp
     }
 
     Column(
@@ -635,30 +653,32 @@ private fun FloatingEmojiContent(
             )
         )
 
-        Spacer(modifier = Modifier.height(2.dp))
+        if (isLastInGroup) {
+            Spacer(modifier = Modifier.height(3.dp))
 
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(
-                    if (isOutgoing) Color(0xFF2B0914).copy(alpha = 0.70f)
-                    else Color.Black.copy(alpha = 0.45f)
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (isOutgoing) Color(0xFF2B0914).copy(alpha = 0.72f)
+                        else Color(0xFF1B1C24).copy(alpha = 0.72f)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = formattedTime,
+                    fontSize = 11.5.sp,
+                    color = Color.White.copy(alpha = 0.92f),
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
                 )
-                .padding(horizontal = 6.5.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
-        ) {
-            Text(
-                text = formattedTime,
-                fontSize = 10.5.sp,
-                color = Color.White.copy(alpha = 0.90f),
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                )
-            )
 
-            if (isOutgoing) {
-                BubbleStatusTicks(status = status)
+                if (isOutgoing) {
+                    BubbleStatusTicks(status = status)
+                }
             }
         }
     }
@@ -683,9 +703,9 @@ private fun BubbleMessageContent(
 
     val textColor = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface
     val timeColor = if (isOutgoing)
-        Color.White.copy(alpha = 0.80f)
+        Color.White.copy(alpha = 0.82f)
     else
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
 
     val hasReply = (replyToMessage != null) || isStatusReply
 
@@ -741,9 +761,9 @@ private fun BubbleMessageContent(
 
             Text(
                 text = message.text,
-                fontSize = 15.sp,
+                fontSize = 16.sp,
                 color = textColor,
-                lineHeight = 20.sp,
+                lineHeight = 21.5.sp,
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 ),
@@ -753,11 +773,11 @@ private fun BubbleMessageContent(
             if (isLastInGroup) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = formattedTime,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         color = timeColor,
                         style = TextStyle(
                             platformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -771,17 +791,17 @@ private fun BubbleMessageContent(
             }
         }
     ) { measurables, constraints ->
-        val bubblePadStart = 10.dp.roundToPx()
-        val bubblePadEnd = 10.dp.roundToPx()
-        val bubblePadTop = if (hasReply) 5.dp.roundToPx() else 6.dp.roundToPx()
-        val bubblePadBottom = 6.dp.roundToPx()
+        val bubblePadStart = 13.dp.roundToPx()
+        val bubblePadEnd = 13.dp.roundToPx()
+        val bubblePadTop = if (hasReply) 6.dp.roundToPx() else 8.dp.roundToPx()
+        val bubblePadBottom = 8.dp.roundToPx()
 
-        val quoteMargin = 4.5.dp.roundToPx()
-        val quoteSpacing = 4.5.dp.roundToPx()
+        val quoteMargin = 6.dp.roundToPx()
+        val quoteSpacing = 5.5.dp.roundToPx()
 
-        val timePadEnd = 8.5.dp.roundToPx()
-        val timePadBottom = 4.dp.roundToPx()
-        val horizontalGap = 7.dp.roundToPx()
+        val timePadEnd = 12.dp.roundToPx()
+        val timePadBottom = 6.5.dp.roundToPx()
+        val horizontalGap = 8.dp.roundToPx()
 
         val maxTextWidth = (constraints.maxWidth - bubblePadStart - bubblePadEnd).coerceAtLeast(0)
         val maxQuoteWidth = (constraints.maxWidth - quoteMargin * 2).coerceAtLeast(0)
@@ -816,7 +836,7 @@ private fun BubbleMessageContent(
         }
 
         val desiredQuoteWidth = if (hasReply) {
-            val minQuoteWidth = (textNeededWidth + bubblePadStart + bubblePadEnd - quoteMargin * 2).coerceAtLeast(140.dp.roundToPx())
+            val minQuoteWidth = (textNeededWidth + bubblePadStart + bubblePadEnd - quoteMargin * 2).coerceAtLeast(150.dp.roundToPx())
             minOf(minQuoteWidth, maxQuoteWidth)
         } else 0
 
@@ -861,7 +881,7 @@ private fun BubbleMessageContent(
             val minTimeWidth = bubblePadStart + timeWidth + timePadEnd
             val totalWidth = maxOf(baseBubbleWidth, minTimeWidth)
 
-            val extraBottomSpace = (timeHeight - (bubblePadBottom - timePadBottom)).coerceAtLeast(0) + 3.dp.roundToPx()
+            val extraBottomSpace = (timeHeight - (bubblePadBottom - timePadBottom)).coerceAtLeast(0) + 4.dp.roundToPx()
             val totalHeight = bubblePadTop + quoteHeight + textPlaceable.height + bubblePadBottom + extraBottomSpace
 
             layout(totalWidth, totalHeight) {
