@@ -1,5 +1,12 @@
 package com.personal.momo.UI_Screens.Chat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -67,13 +74,18 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -90,6 +102,18 @@ import kotlin.math.sin
 private val MomoCrimsonHighlightBase = Color(0xFFFF2E63)
 private val TailExtensionWidth = 6.dp
 private val BubbleCornerRadius = 17.dp
+
+private const val TAG_URL = "MOMO_LINK_URL"
+private const val TAG_MOBILE = "MOMO_MOBILE_NO"
+private const val TAG_NUMBER = "MOMO_PLAIN_NO"
+
+private val UrlPatternRegex = Regex(
+    pattern = """(?i)\b(?:https?://|www\.)[^\s<>"{}|\\^`\[\]]+|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|in|org|net|io|co|me|app|dev|edu|gov|tv|xyz|info|biz|shop|store|live|online|site|tech|ai|link|to|gg|ly|be|gl|it)(?:/[^\s<>"{}|\\^`\[\]]*)?"""
+)
+
+private val NumberCandidateRegex = Regex(
+    pattern = """(?<!\w)\+?\d[\d\s\-]{2,22}\d(?!\w)"""
+)
 
 internal class WhatsAppBubbleShape(
     private val isOutgoing: Boolean,
@@ -608,11 +632,14 @@ internal fun MessageBubbleRow(
                                     replyToStatus = replyToStatus,
                                     isStatusReply = isStatusReply,
                                     isOutgoing = isOutgoing,
+                                    isSelectionMode = isSelectionMode,
                                     isLastInGroup = isLastInGroup,
                                     formattedTime = formattedTime,
                                     myCode = myCode,
                                     partnerDisplayName = partnerDisplayName,
-                                    onReplyClick = onReplyClick
+                                    onToggleSelect = onToggleSelect,
+                                    onReplyClick = onReplyClick,
+                                    onDoubleTapReact = onDoubleTapReact
                                 )
                             }
                         }
@@ -865,17 +892,37 @@ private fun BubbleMessageContent(
     replyToStatus: StatusItem? = null,
     isStatusReply: Boolean = false,
     isOutgoing: Boolean,
+    isSelectionMode: Boolean = false,
     isLastInGroup: Boolean,
     formattedTime: String,
     myCode: Int,
     partnerDisplayName: String,
-    onReplyClick: (String) -> Unit
+    onToggleSelect: (String) -> Unit = {},
+    onReplyClick: (String) -> Unit,
+    onDoubleTapReact: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+
     var textLayoutResult by remember(message.id, message.text) {
         mutableStateOf<TextLayoutResult?>(null)
     }
 
     val textColor = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val linkHighlightColor = if (!isOutgoing && isLightSurface) {
+        Color(0xFF00A884)
+    } else {
+        AquaMintColor
+    }
+
+    val annotatedMessageText = remember(message.text, linkHighlightColor) {
+        buildSmartMessageAnnotatedString(
+            rawText = message.text,
+            highlightColor = linkHighlightColor
+        )
+    }
+
     val timeColor = if (isOutgoing)
         Color.White.copy(alpha = 0.82f)
     else
@@ -934,13 +981,59 @@ private fun BubbleMessageContent(
             }
 
             Text(
-                text = message.text,
+                text = annotatedMessageText,
                 fontSize = 16.sp,
                 color = textColor,
                 lineHeight = 21.5.sp,
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 ),
+                modifier = Modifier.pointerInput(message.id, annotatedMessageText, isSelectionMode) {
+                    detectTapGestures(
+                        onLongPress = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleSelect(message.id)
+                        },
+                        onDoubleTap = {
+                            if (!isSelectionMode) {
+                                onDoubleTapReact(message.id)
+                            }
+                        },
+                        onTap = { tapOffset ->
+                            if (isSelectionMode) {
+                                onToggleSelect(message.id)
+                                return@detectTapGestures
+                            }
+
+                            val layout = textLayoutResult ?: return@detectTapGestures
+                            val charOffset = layout.getOffsetForPosition(tapOffset)
+
+                            val urlHit = annotatedMessageText
+                                .getStringAnnotations(tag = TAG_URL, start = charOffset, end = charOffset)
+                                .firstOrNull()
+                            if (urlHit != null) {
+                                openExternalUrl(context, urlHit.item)
+                                return@detectTapGestures
+                            }
+
+                            val mobileHit = annotatedMessageText
+                                .getStringAnnotations(tag = TAG_MOBILE, start = charOffset, end = charOffset)
+                                .firstOrNull()
+                            if (mobileHit != null) {
+                                copyTextSilently(context, mobileHit.item)
+                                openPhoneDialer(context, mobileHit.item)
+                                return@detectTapGestures
+                            }
+
+                            val plainNumberHit = annotatedMessageText
+                                .getStringAnnotations(tag = TAG_NUMBER, start = charOffset, end = charOffset)
+                                .firstOrNull()
+                            if (plainNumberHit != null) {
+                                copyTextWithFeedback(context, plainNumberHit.item)
+                            }
+                        }
+                    )
+                },
                 onTextLayout = { textLayoutResult = it }
             )
 
@@ -1067,5 +1160,155 @@ private fun BubbleMessageContent(
                 timePlaceable.placeRelative(timeX, timeY)
             }
         }
+    }
+}
+
+private fun buildSmartMessageAnnotatedString(
+    rawText: String,
+    highlightColor: Color
+): AnnotatedString {
+    if (rawText.isEmpty()) return AnnotatedString("")
+
+    return buildAnnotatedString {
+        append(rawText)
+
+        val occupiedRanges = mutableListOf<IntRange>()
+
+        // 1. Detect URLs (Links)
+        for (match in UrlPatternRegex.findAll(rawText)) {
+            val rawMatched = match.value
+            val trimmedUrl = rawMatched.trimEnd('.', ',', ')', ']', '}', '!', '?', ';', ':')
+            if (trimmedUrl.isEmpty()) continue
+
+            val start = match.range.first
+            val end = start + trimmedUrl.length
+            occupiedRanges.add(start until end)
+
+            val normalizedUrl = if (
+                trimmedUrl.startsWith("http://", ignoreCase = true) ||
+                trimmedUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                trimmedUrl
+            } else {
+                "https://$trimmedUrl"
+            }
+
+            addStyle(
+                style = SpanStyle(
+                    color = highlightColor,
+                    textDecoration = TextDecoration.Underline
+                ),
+                start = start,
+                end = end
+            )
+            addStringAnnotation(
+                tag = TAG_URL,
+                annotation = normalizedUrl,
+                start = start,
+                end = end
+            )
+        }
+
+        // 2. Detect Mobile Numbers (supports spaces & '-') vs Plain Numbers
+        for (match in NumberCandidateRegex.findAll(rawText)) {
+            val start = match.range.first
+            val end = match.range.last + 1
+
+            val overlapsUrl = occupiedRanges.any { range ->
+                start <= range.last && end > range.first
+            }
+            if (overlapsUrl) continue
+
+            val rawCandidate = match.value.trim()
+            val normalizedMobile = extractIndianMobileNumber(rawCandidate)
+
+            if (normalizedMobile != null) {
+                addStyle(
+                    style = SpanStyle(
+                        color = highlightColor,
+                        textDecoration = TextDecoration.Underline
+                    ),
+                    start = start,
+                    end = end
+                )
+                addStringAnnotation(
+                    tag = TAG_MOBILE,
+                    annotation = normalizedMobile,
+                    start = start,
+                    end = end
+                )
+            } else {
+                val digitsOnly = rawCandidate.filter { it.isDigit() }
+                if (digitsOnly.length >= 4) {
+                    addStringAnnotation(
+                        tag = TAG_NUMBER,
+                        annotation = rawCandidate,
+                        start = start,
+                        end = end
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Validates Indian mobile numbers even with spaces or hyphens ('-'):
+ * - Strips spaces and '-'
+ * - Strips optional +91 / 91 (12 digits) or leading 0 (11 digits)
+ * - Requires exact 10 digits starting with 6, 7, 8, or 9
+ */
+private fun extractIndianMobileNumber(candidate: String): String? {
+    val compact = candidate.replace(" ", "").replace("-", "")
+    if (compact.isEmpty()) return null
+
+    val hasPlus91 = compact.startsWith("+91")
+    val digits = compact.filter { it.isDigit() }
+
+    val tenDigits = when {
+        hasPlus91 && digits.length == 12 && digits.startsWith("91") -> digits.substring(2)
+        !hasPlus91 && digits.length == 12 && digits.startsWith("91") -> digits.substring(2)
+        !hasPlus91 && digits.length == 11 && digits.startsWith("0") -> digits.substring(1)
+        !hasPlus91 && digits.length == 10 -> digits
+        else -> return null
+    }
+
+    val firstDigit = tenDigits.firstOrNull() ?: return null
+    return if (firstDigit in listOf('6', '7', '8', '9')) tenDigits else null
+}
+
+private fun openExternalUrl(context: Context, url: String) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun openPhoneDialer(context: Context, mobileNumber: String) {
+    try {
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$mobileNumber")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(dialIntent)
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to open dialer", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun copyTextSilently(context: Context, text: String) {
+    try {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Copied Number", text))
+    } catch (_: Exception) {}
+}
+
+private fun copyTextWithFeedback(context: Context, text: String) {
+    copyTextSilently(context, text)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
     }
 }
