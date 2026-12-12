@@ -452,10 +452,10 @@ internal fun ChatTopHeader(
 
             Spacer(modifier = Modifier.width(4.dp))
 
-            // Dummy Video Call Icon (WhatsApp style)
+            // Video Call Icon (WhatsApp style)
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .bounceClick(scaleDown = 0.90f) {
                         onVideoCallClick()
@@ -466,16 +466,16 @@ internal fun ChatTopHeader(
                     imageVector = VideoCallHeaderIcon,
                     contentDescription = "Video Call",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(23.dp)
+                    modifier = Modifier.size(28.dp)
                 )
             }
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // Dummy Voice Call Icon (WhatsApp style)
+            // Voice Call Icon (WhatsApp style)
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .bounceClick(scaleDown = 0.90f) {
                         onVoiceCallClick()
@@ -486,9 +486,11 @@ internal fun ChatTopHeader(
                     imageVector = VoiceCallHeaderIcon,
                     contentDescription = "Voice Call",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(24.5.dp)
                 )
             }
+
+            Spacer(modifier = Modifier.width(4.dp))
         }
     }
 }
