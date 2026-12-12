@@ -1023,6 +1023,21 @@ fun ChatScreen(
                                         selection = TextRange(cursor - charCount)
                                     )
                                 }
+                            },
+                            onStickerClick = { stickerFile ->
+                                ChatEngine.setTyping(context, false)
+                                ChatEngine.sendStickerMessage(
+                                    context = context,
+                                    stickerFile = stickerFile,
+                                    replyToId = replyingToMessage?.id
+                                )
+                                replyingToMessage = null
+                                editingMessage = null
+                                coroutineScope.launch {
+                                    if (reversedMessages.isNotEmpty()) {
+                                        listState.animateScrollToItem(0)
+                                    }
+                                }
                             }
                         )
                     }
