@@ -206,7 +206,7 @@ internal fun MediaBubbleMessageContent(
     val framePadding = 3.5.dp
 
     Column(
-        modifier = Modifier.width(255.dp)
+        modifier = Modifier.width(258.dp)
     ) {
         if (hasReply && replyToMessage != null) {
             Box(
@@ -229,13 +229,13 @@ internal fun MediaBubbleMessageContent(
 
         val innerMediaClipShape = if (hasCaption) {
             RoundedCornerShape(
-                topStart = 9.dp,
-                topEnd = 9.dp,
+                topStart = 13.5.dp,
+                topEnd = 13.5.dp,
                 bottomStart = 4.dp,
                 bottomEnd = 4.dp
             )
         } else {
-            RoundedCornerShape(9.dp)
+            RoundedCornerShape(13.5.dp)
         }
 
         Box(
@@ -372,9 +372,9 @@ internal fun MediaBubbleMessageContent(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 6.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 8.dp, vertical = 2.5.dp)
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = String.format(Locale.ENGLISH, "%s : %.1f%%", mediaProgress.stage, animatedProgress),
@@ -391,16 +391,16 @@ internal fun MediaBubbleMessageContent(
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 7.dp, bottom = 6.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 6.5.dp, vertical = 2.5.dp),
+                        .padding(end = 8.dp, bottom = 7.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = formattedTime,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         color = Color.White.copy(alpha = 0.95f),
                         style = TextStyle(
                             platformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -418,20 +418,20 @@ internal fun MediaBubbleMessageContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 9.dp, top = 4.dp, bottom = 6.dp)
+                    .padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 7.dp)
             ) {
                 EmojiText(
                     text = message.text,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     color = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface,
-                    lineHeight = 20.sp,
+                    lineHeight = 21.5.sp,
                     style = TextStyle(
                         platformStyle = PlatformTextStyle(includeFontPadding = false)
                     )
                 )
 
                 if (isLastInGroup) {
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(3.5.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -440,15 +440,15 @@ internal fun MediaBubbleMessageContent(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(
                                 text = formattedTime,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 color = if (isOutgoing)
-                                    Color.White.copy(alpha = 0.80f)
+                                    Color.White.copy(alpha = 0.82f)
                                 else
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                                 style = TextStyle(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                                 )
