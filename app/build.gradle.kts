@@ -12,8 +12,8 @@ android {
         applicationId = "com.personal.momo"
         minSdk = 24
         targetSdk = 34
-        versionCode = 42
-        versionName = "1.2405.42"
+        versionCode = 43
+        versionName = "1.2405.43"
 
         resourceConfigurations += listOf("en", "hi")
 
