@@ -143,12 +143,12 @@ internal fun SelectionTopHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .bounceClick(scaleDown = 0.94f) {
                         onClearSelection()
@@ -159,7 +159,7 @@ internal fun SelectionTopHeader(
                     imageVector = ArrowBackIcon,
                     contentDescription = "Cancel Selection",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
@@ -167,7 +167,7 @@ internal fun SelectionTopHeader(
 
             Text(
                 text = "$selectedCount",
-                fontSize = 17.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -177,7 +177,7 @@ internal fun SelectionTopHeader(
             if (canEdit) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .bounceClick(scaleDown = 0.94f) {
                             onEdit()
@@ -188,7 +188,7 @@ internal fun SelectionTopHeader(
                         imageVector = EditMessageIcon,
                         contentDescription = "Edit Message",
                         tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
@@ -197,7 +197,7 @@ internal fun SelectionTopHeader(
 
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .bounceClick(scaleDown = 0.94f) {
                         onCopy()
@@ -208,7 +208,7 @@ internal fun SelectionTopHeader(
                     imageVector = CopyIcon,
                     contentDescription = "Copy Messages",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(21.dp)
                 )
             }
 
@@ -216,7 +216,7 @@ internal fun SelectionTopHeader(
 
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .bounceClick(scaleDown = 0.94f) {
                         onDelete()
@@ -227,7 +227,7 @@ internal fun SelectionTopHeader(
                     imageVector = DeleteIcon,
                     contentDescription = "Delete Messages",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(21.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
@@ -257,7 +257,8 @@ internal fun ChatTopHeader(
         }
     }
 
-    val onlineSubtitleColor = Color.White.copy(alpha = 0.78f)
+    val onlineSubtitleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+    val offlineSubtitleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -268,12 +269,12 @@ internal fun ChatTopHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .bounceClick(scaleDown = 0.94f) {
                         onBack()
@@ -284,7 +285,7 @@ internal fun ChatTopHeader(
                     imageVector = ArrowBackIcon,
                     contentDescription = "Back",
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
@@ -292,7 +293,7 @@ internal fun ChatTopHeader(
 
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                     .border(
@@ -319,7 +320,7 @@ internal fun ChatTopHeader(
                         imageVector = Icons.Default.Person,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -332,18 +333,18 @@ internal fun ChatTopHeader(
             ) {
                 EmojiText(
                     text = partnerName,
-                    fontSize = 16.sp,
+                    fontSize = 17.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        lineHeight = 19.sp
+                        lineHeight = 21.sp
                     )
                 )
 
-                Spacer(modifier = Modifier.height(1.5.dp))
+                Spacer(modifier = Modifier.height(2.dp))
 
                 if (isTyping) {
                     Row(
@@ -351,43 +352,43 @@ internal fun ChatTopHeader(
                     ) {
                         Text(
                             text = "online",
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Normal,
                             color = onlineSubtitleColor,
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 14.sp
+                                lineHeight = 16.sp
                             )
                         )
                         Text(
                             text = "  •  ",
-                            fontSize = 11.sp,
-                            color = Color.White.copy(alpha = 0.45f),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 14.sp
+                                lineHeight = 16.sp
                             )
                         )
                         Text(
                             text = "typing${".".repeat(dotCount)}",
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Normal,
                             color = onlineSubtitleColor,
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 14.sp
+                                lineHeight = 16.sp
                             )
                         )
                     }
                 } else if (inChat) {
                     Text(
                         text = "online",
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Normal,
                         color = onlineSubtitleColor,
                         style = TextStyle(
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
-                            lineHeight = 14.sp
+                            lineHeight = 16.sp
                         )
                     )
                 } else {
@@ -425,40 +426,40 @@ internal fun ChatTopHeader(
                             ) {
                                 Text(
                                     text = lastSeenDetails.prefix,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Normal,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    color = offlineSubtitleColor,
                                     maxLines = 1,
                                     style = TextStyle(
                                         platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                        lineHeight = 14.sp
+                                        lineHeight = 16.sp
                                     )
                                 )
                             }
 
                             Text(
                                 text = lastSeenDetails.time,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Normal,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                color = offlineSubtitleColor,
                                 maxLines = 1,
                                 style = TextStyle(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeight = 14.sp
+                                    lineHeight = 16.sp
                                 )
                             )
                         }
                     } else {
                         Text(
                             text = "offline",
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Normal,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            color = offlineSubtitleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                lineHeight = 14.sp
+                                lineHeight = 16.sp
                             )
                         )
                     }
