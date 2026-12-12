@@ -2,9 +2,6 @@ package com.personal.momo.UI_Screens.Call
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.Outline
-import android.view.View
-import android.view.ViewOutlineProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,12 +10,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,7 +21,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +31,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,7 +45,6 @@ import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -65,7 +56,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,32 +63,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.personal.momo.Cache.CacheManager
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
-import org.webrtc.VideoTrack
-import kotlin.math.roundToInt
 
 @Composable
 fun ActiveCallScreen(
@@ -117,7 +97,7 @@ fun ActiveCallScreen(
     // Confirmation Popups ("video" or "audio")
     var confirmSwitchTarget by remember { mutableStateOf<String?>(null) }
 
-    // WhatsApp-style auto-hide controls in Video Call mode
+    // Auto-hide controls in Video Call mode
     var areVideoControlsVisible by remember { mutableStateOf(true) }
     var controlsTouchCounter by remember { mutableIntStateOf(0) }
 
@@ -192,49 +172,14 @@ fun ActiveCallScreen(
     val isFrontCamera = WebRtcEngine.isFrontCameraState
     val isCameraEnabled = WebRtcEngine.isCameraEnabledState
 
-    // System Picture-in-Picture (when user presses Home during active video call)
+    // System Picture-in-Picture (handled cleanly by CallScreenVC.kt)
     if (isSystemPipMode) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF121214)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isVideoMode && remoteVideoTrack != null) {
-                WebRtcVideoRenderer(
-                    videoTrack = remoteVideoTrack,
-                    mirror = false,
-                    isOverlay = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF242529)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = avatarUrl,
-                                contentDescription = "Partner",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = partnerDisplayName,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
-        }
+        SystemPipVideoView(
+            isVideoMode = isVideoMode,
+            remoteVideoTrack = remoteVideoTrack,
+            avatarUrl = avatarUrl,
+            partnerDisplayName = partnerDisplayName
+        )
         return
     }
 
@@ -293,42 +238,20 @@ fun ActiveCallScreen(
         val screenWidthPx = with(density) { maxWidth.toPx() }
         val screenHeightPx = with(density) { maxHeight.toPx() }
 
-        // 1. Background Layer: Remote Video (in Video Mode) OR Ambient Avatar Profile
-        if (isVideoMode && remoteVideoTrack != null) {
-            WebRtcVideoRenderer(
-                videoTrack = remoteVideoTrack,
-                mirror = false,
-                isOverlay = false,
-                modifier = Modifier.fillMaxSize()
+        // 1. Primary Stage: Dedicated VC View (CallScreenVC.kt) OR Voice Call Avatar Stage
+        if (isVideoMode) {
+            VideoCallStage(
+                remoteVideoTrack = remoteVideoTrack,
+                localVideoTrack = localVideoTrack,
+                isFrontCamera = isFrontCamera,
+                isCameraEnabled = isCameraEnabled,
+                areVideoControlsVisible = areVideoControlsVisible,
+                avatarUrl = avatarUrl,
+                partnerDisplayName = partnerDisplayName,
+                screenWidthPx = screenWidthPx,
+                screenHeightPx = screenHeightPx
             )
-
-            // Subtle top & bottom gradient scrims for crisp readability over live video
-            if (areVideoControlsVisible) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)
-                            )
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
-                            )
-                        )
-                )
-            }
         } else {
-            // Voice Call (or waiting for remote video frame) Avatar Stage
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Top,
@@ -384,7 +307,6 @@ fun ActiveCallScreen(
                 Text(
                     text = when {
                         isHoldActive -> "Call on Hold"
-                        isVideoMode && remoteVideoTrack == null -> "Connecting video..."
                         CallManager.isPeerConnected -> formatCallDuration(secondsElapsed)
                         CallManager.isConnecting -> CallManager.connectionStage.ifBlank { "Connecting..." }
                         else -> "Ringing..."
@@ -396,87 +318,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 2. Draggable Local Camera Preview Card (Video Mode)
-        if (isVideoMode && localVideoTrack != null) {
-            val pipWidthDp = 112.dp
-            val pipHeightDp = 160.dp
-            val pipWidthPx = with(density) { pipWidthDp.toPx() }
-            val pipHeightPx = with(density) { pipHeightDp.toPx() }
-            val marginPx = with(density) { 16.dp.toPx() }
-            val topSafePx = with(density) { 96.dp.toPx() }
-            val bottomSafePx = with(density) { if (areVideoControlsVisible) 210.dp.toPx() else 36.dp.toPx() }
-
-            var offsetX by remember { mutableFloatStateOf(screenWidthPx - pipWidthPx - marginPx) }
-            var offsetY by remember { mutableFloatStateOf(topSafePx) }
-
-            val clampedX = offsetX.coerceIn(marginPx, (screenWidthPx - pipWidthPx - marginPx).coerceAtLeast(marginPx))
-            val clampedY = offsetY.coerceIn(topSafePx, (screenHeightPx - pipHeightPx - bottomSafePx).coerceAtLeast(topSafePx))
-
-            val animatedX by animateFloatAsState(
-                targetValue = clampedX,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "LocalPipX"
-            )
-            val animatedY by animateFloatAsState(
-                targetValue = clampedY,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "LocalPipY"
-            )
-
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
-                    .size(width = pipWidthDp, height = pipHeightDp)
-                    .shadow(10.dp, RoundedCornerShape(18.dp))
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF1E1F22))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
-                    .pointerInput(screenWidthPx, screenHeightPx) {
-                        detectDragGestures(
-                            onDragEnd = {
-                                val midX = screenWidthPx / 2f
-                                offsetX = if (offsetX + pipWidthPx / 2f < midX) {
-                                    marginPx
-                                } else {
-                                    screenWidthPx - pipWidthPx - marginPx
-                                }
-                            }
-                        ) { change, dragAmount ->
-                            change.consume()
-                            offsetX += dragAmount.x
-                            offsetY += dragAmount.y
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                if (isCameraEnabled) {
-                    WebRtcVideoRenderer(
-                        videoTrack = localVideoTrack,
-                        mirror = isFrontCamera,
-                        isOverlay = true,
-                        cornerRadiusDp = 18.dp,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.VideocamOff,
-                            contentDescription = "Camera Off",
-                            tint = Color(0xFFB0B3B8),
-                            modifier = Modifier.size(26.dp)
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Camera Off",
-                            fontSize = 11.sp,
-                            color = Color(0xFFB0B3B8)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Top Bar (Minimize Button + Caller Info in Video Mode + Latency & Audio Pill)
+        // 2. Top Bar (Minimize Button + Caller Info in Video Mode + Latency & Audio Pill)
         AnimatedVisibility(
             visible = !isVideoMode || areVideoControlsVisible,
             enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
@@ -593,7 +435,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 4. Status Banner (Waiting for partner approval or Declined notice)
+        // 3. Status Banner (Waiting for partner approval or Declined notice)
         val statusNotice = when {
             CallManager.isWaitingForModeSwitch -> "Requesting video call..."
             !CallManager.modeSwitchFeedbackMessage.isNullOrBlank() -> CallManager.modeSwitchFeedbackMessage
@@ -617,7 +459,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 5. Bottom Control Deck (4-Button Symmetric Row + Red End Call Pill)
+        // 4. Bottom Control Deck (4-Button Symmetric Row + Red End Call Pill)
         AnimatedVisibility(
             visible = !isVideoMode || areVideoControlsVisible,
             enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
@@ -811,7 +653,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 6. Local Confirmation Popup ("Switch to video call?" / "Switch to voice call?")
+        // 5. Local Confirmation Popup ("Switch to video call?" / "Switch to voice call?")
         if (confirmSwitchTarget != null) {
             val target = confirmSwitchTarget!!
             val isSwitchingToVideo = target == "video"
@@ -839,7 +681,7 @@ fun ActiveCallScreen(
             )
         }
 
-        // 7. Incoming Partner Video Switch Request Popup
+        // 6. Incoming Partner Video Switch Request Popup
         if (incomingModeRequest == "video") {
             CallModeConfirmationOverlay(
                 title = "$partnerDisplayName wants to switch to video call",
@@ -857,219 +699,6 @@ fun ActiveCallScreen(
                     }
                 }
             )
-        }
-    }
-}
-
-/**
- * Draggable Floating Mini-Window (In-App Picture-in-Picture) shown when user presses Back
- * during an active Voice or Video call so they can browse chats while the call stays live.
- */
-@Composable
-fun FloatingCallPipOverlay(
-    onExpand: () -> Unit,
-    onEndCall: () -> Unit
-) {
-    val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
-    val currentUserId by CacheManager.appUserIdFlow.collectAsState()
-    val partnerDisplayName = if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
-    val isVideoMode = CallManager.isVideoMode
-    val remoteVideoTrack = WebRtcEngine.remoteVideoTrackState
-
-    var secondsElapsed by remember { mutableIntStateOf(0) }
-    LaunchedEffect(CallManager.isPeerConnected, CallManager.connectedAtTimestamp) {
-        if (CallManager.isPeerConnected) {
-            val baseElapsed = if (CallManager.connectedAtTimestamp > 0L) {
-                ((System.currentTimeMillis() - CallManager.connectedAtTimestamp) / 1000L).toInt().coerceAtLeast(0)
-            } else {
-                0
-            }
-            secondsElapsed = baseElapsed
-            while (true) {
-                delay(1000L)
-                secondsElapsed++
-            }
-        }
-    }
-
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val density = LocalDensity.current
-        val screenWidthPx = with(density) { maxWidth.toPx() }
-        val screenHeightPx = with(density) { maxHeight.toPx() }
-
-        val cardWidthDp = if (isVideoMode) 124.dp else 168.dp
-        val cardHeightDp = if (isVideoMode) 176.dp else 64.dp
-        val cardWidthPx = with(density) { cardWidthDp.toPx() }
-        val cardHeightPx = with(density) { cardHeightDp.toPx() }
-        val marginPx = with(density) { 14.dp.toPx() }
-        val topSafePx = with(density) { 52.dp.toPx() }
-        val bottomSafePx = with(density) { 88.dp.toPx() }
-
-        var offsetX by remember(isVideoMode) { mutableFloatStateOf(screenWidthPx - cardWidthPx - marginPx) }
-        var offsetY by remember(isVideoMode) { mutableFloatStateOf(topSafePx) }
-
-        val clampedX = offsetX.coerceIn(marginPx, (screenWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx))
-        val clampedY = offsetY.coerceIn(topSafePx, (screenHeightPx - cardHeightPx - bottomSafePx).coerceAtLeast(topSafePx))
-
-        val animatedX by animateFloatAsState(
-            targetValue = clampedX,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            label = "FloatingPipX"
-        )
-        val animatedY by animateFloatAsState(
-            targetValue = clampedY,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            label = "FloatingPipY"
-        )
-
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
-                .size(width = cardWidthDp, height = cardHeightDp)
-                .shadow(14.dp, RoundedCornerShape(20.dp))
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xFF1E1F22))
-                .border(1.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(20.dp))
-                .pointerInput(screenWidthPx, screenHeightPx, isVideoMode) {
-                    detectDragGestures(
-                        onDragEnd = {
-                            val midX = screenWidthPx / 2f
-                            offsetX = if (offsetX + cardWidthPx / 2f < midX) {
-                                marginPx
-                            } else {
-                                screenWidthPx - cardWidthPx - marginPx
-                            }
-                        }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        offsetX += dragAmount.x
-                        offsetY += dragAmount.y
-                    }
-                }
-                .clickable { onExpand() }
-        ) {
-            if (isVideoMode) {
-                if (remoteVideoTrack != null) {
-                    WebRtcVideoRenderer(
-                        videoTrack = remoteVideoTrack,
-                        mirror = false,
-                        isOverlay = true,
-                        cornerRadiusDp = 20.dp,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = avatarUrl,
-                                contentDescription = "Partner",
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape),
-                                contentScale = ContentScale.Crop
-                            )
-                        }
-                    }
-                }
-
-                // Bottom Overlay Strip on Video Mini-Card
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (CallManager.isPeerConnected) formatCallDuration(secondsElapsed) else "Live",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                    Icon(
-                        imageVector = Icons.Default.OpenInFull,
-                        contentDescription = "Expand",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            } else {
-                // Compact Floating Pill for Voice Call
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF2C2D32)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (!avatarUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = avatarUrl,
-                                    contentDescription = "Partner",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            }
-                        }
-
-                        Column {
-                            Text(
-                                text = partnerDisplayName,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (CallManager.isPeerConnected) {
-                                    formatCallDuration(secondsElapsed)
-                                } else {
-                                    "Ringing..."
-                                },
-                                fontSize = 11.sp,
-                                color = Color(0xFF50FF8A),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFE53935))
-                            .bounceClick(scaleDown = 0.90f) {
-                                onEndCall()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CallEnd,
-                            contentDescription = "End Call",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -1240,78 +869,7 @@ private fun CallModeConfirmationOverlay(
     }
 }
 
-@Composable
-private fun WebRtcVideoRenderer(
-    videoTrack: VideoTrack,
-    mirror: Boolean,
-    isOverlay: Boolean,
-    cornerRadiusDp: Dp = 0.dp,
-    modifier: Modifier = Modifier
-) {
-    val density = LocalDensity.current
-    val cornerRadiusPx = with(density) { cornerRadiusDp.toPx() }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                val eglContext = WebRtcEngine.getEglBaseContext()
-                if (eglContext != null) {
-                    init(eglContext, null)
-                }
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                setEnableHardwareScaler(true)
-                setZOrderMediaOverlay(isOverlay)
-                setMirror(mirror)
-                if (cornerRadiusPx > 0f) {
-                    outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) {
-                            outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
-                        }
-                    }
-                    clipToOutline = true
-                }
-                videoTrack.addSink(this)
-                tag = videoTrack
-            }
-        },
-        update = { renderer ->
-            renderer.setMirror(mirror)
-            if (cornerRadiusPx > 0f) {
-                renderer.outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
-                    }
-                }
-                renderer.clipToOutline = true
-            } else {
-                renderer.clipToOutline = false
-            }
-            val previousTrack = renderer.tag as? VideoTrack
-            if (previousTrack != videoTrack) {
-                try {
-                    previousTrack?.removeSink(renderer)
-                } catch (_: Throwable) {}
-                try {
-                    videoTrack.addSink(renderer)
-                } catch (_: Throwable) {}
-                renderer.tag = videoTrack
-            }
-        },
-        onRelease = { renderer ->
-            val previousTrack = renderer.tag as? VideoTrack
-            try {
-                previousTrack?.removeSink(renderer)
-            } catch (_: Throwable) {}
-            renderer.tag = null
-            try {
-                renderer.release()
-            } catch (_: Throwable) {}
-        }
-    )
-}
-
-private fun formatCallDuration(totalSeconds: Int): String {
+internal fun formatCallDuration(totalSeconds: Int): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return String.format("%02d:%02d", minutes, seconds)
