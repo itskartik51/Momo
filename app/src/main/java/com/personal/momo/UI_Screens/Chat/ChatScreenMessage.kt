@@ -400,9 +400,10 @@ internal fun MessageBubbleRow(
     val isStatusReply = isStatusActive && (replyToStatus != null || message.replyToId?.startsWith("STATUS_") == true)
     val hasReply = (replyToMessage != null) || isStatusReply
 
-    val isMedia = message.mediaType > 0
-    val pureEmojiCount = remember(message.text) { if (!isMedia) getPureEmojiCount(message.text) else 0 }
-    val isFloatingEmoji = !hasReply && !isMedia && (pureEmojiCount in 1..3)
+    val isSticker = message.mediaType == 3
+    val isMedia = message.mediaType in 1..2
+    val pureEmojiCount = remember(message.text) { if (!isMedia && !isSticker) getPureEmojiCount(message.text) else 0 }
+    val isFloatingEmoji = !hasReply && !isMedia && !isSticker && (pureEmojiCount in 1..3)
 
     val nonTailIndentStart = if (!isOutgoing && !isFirstInSenderGroup) TailExtensionWidth else 0.dp
     val nonTailIndentEnd = if (isOutgoing && !isFirstInSenderGroup) TailExtensionWidth else 0.dp
@@ -573,6 +574,53 @@ internal fun MessageBubbleRow(
                         formattedTime = formattedTime,
                         status = message.status
                     )
+                }
+            } else if (isSticker) {
+                Box(
+                    modifier = Modifier
+                        .wrapContentSize()
+                        .graphicsLayer {
+                            val p = entryProgress.value
+                            if (p != 1f) {
+                                val scale = 0.75f + (0.25f * p)
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = (p * 1.6f).coerceIn(0f, 1f)
+                                translationY = entrySlideOffsetPx * (1f - p).coerceAtLeast(0f)
+                                transformOrigin = TransformOrigin(
+                                    pivotFractionX = if (isOutgoing) 1f else 0f,
+                                    pivotFractionY = 1f
+                                )
+                            }
+                        }
+                ) {
+                    StickerBubbleContent(
+                        message = message,
+                        replyToMessage = replyToMessage,
+                        isOutgoing = isOutgoing,
+                        isLastInGroup = isLastInGroup,
+                        formattedTime = formattedTime,
+                        myCode = myCode,
+                        partnerDisplayName = partnerDisplayName,
+                        onReplyClick = onReplyClick
+                    )
+
+                    if (hasReactions) {
+                        ReactionBadge(
+                            reactions = message.reactions,
+                            isOutgoing = isOutgoing,
+                            isFirstInSenderGroup = isFirstInSenderGroup,
+                            modifier = Modifier
+                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
+                                .offset(
+                                    x = if (isOutgoing) (-14).dp else 14.dp,
+                                    y = 17.dp
+                                )
+                                .bounceClick(scaleDown = 0.90f) {
+                                    onReactionBadgeClick(message)
+                                }
+                        )
+                    }
                 }
             } else {
                 Box(
@@ -1242,12 +1290,6 @@ private fun buildSmartMessageAnnotatedString(
     }
 }
 
-/**
- * Validates Indian mobile numbers even with spaces or hyphens ('-'):
- * - Strips spaces and '-'
- * - Strips optional +91 / 91 (12 digits) or leading 0 (11 digits)
- * - Requires exact 10 digits starting with 6, 7, 8, or 9
- */
 private fun extractIndianMobileNumber(candidate: String): String? {
     val compact = candidate.replace(" ", "").replace("-", "")
     if (compact.isEmpty()) return null
