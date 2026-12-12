@@ -127,6 +127,7 @@ class MainActivity : FragmentActivity() {
             runCatching { FirebaseAuth.getInstance().signOut() }
             isCompanionGuestUiState.value = true
             CompanionClient.startGuestSession(applicationContext, currentDeviceHash)
+            handleSharedSendIntent(intent)
         } else {
             if (isCachedMatch) {
                 startAuthorizedServices(intent)
@@ -403,7 +404,9 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (isDeviceVerifiedState.value) {
+        if (isCompanionGuestUiState.value) {
+            handleSharedSendIntent(intent)
+        } else if (isDeviceVerifiedState.value) {
             CallManager.expandCall()
             configureLockScreenVisibility()
             handleIncomingIntent(intent)
@@ -422,13 +425,14 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun startAuthorizedServices(activeIntent: Intent?) {
-        if (servicesStarted) return
-        servicesStarted = true
-        CallManager.startSignalingListener(applicationContext)
-        ChatEngine.startEngine(applicationContext)
-        // [COMPANION] Start lightweight local Hotspot listener service on Host device
-        CompanionHostService.startService(applicationContext)
-        configureLockScreenVisibility()
+        if (!servicesStarted) {
+            servicesStarted = true
+            CallManager.startSignalingListener(applicationContext)
+            ChatEngine.startEngine(applicationContext)
+            // [COMPANION] Start lightweight local Hotspot listener service on Host device
+            CompanionHostService.startService(applicationContext)
+            configureLockScreenVisibility()
+        }
         handleIncomingIntent(activeIntent)
     }
 
@@ -617,7 +621,35 @@ class MainActivity : FragmentActivity() {
             IncomingCallNotifier.ACTION_INCOMING_CALL -> {
                 isLaunchedForCall = true
             }
+            Intent.ACTION_SEND -> {
+                handleSharedSendIntent(intent)
+            }
         }
+    }
+
+    private fun handleSharedSendIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+
+        val rawSharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            ?: ""
+
+        // Clear action immediately so configuration changes or re-focus never re-send
+        intent.action = null
+        intent.removeExtra(Intent.EXTRA_TEXT)
+
+        val cleanSharedText = rawSharedText.trim()
+        if (cleanSharedText.isEmpty()) return
+
+        if (!CompanionSessionStore.isGuestMode) {
+            ChatEngine.startEngine(applicationContext)
+        }
+        ChatEngine.sendMessage(
+            context = applicationContext,
+            text = cleanSharedText
+        )
+        Toast.makeText(applicationContext, "Sent to chat", Toast.LENGTH_SHORT).show()
     }
 
     private fun configureLockScreenVisibility() {
