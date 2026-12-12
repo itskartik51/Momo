@@ -909,18 +909,9 @@ private fun BubbleMessageContent(
     }
 
     val textColor = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface
-    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val linkHighlightColor = if (isLightTheme) {
-        Color(0xFF0D47A1)
-    } else {
-        Color(0xFF80D8FF)
-    }
 
-    val annotatedMessageText = remember(message.text, linkHighlightColor) {
-        buildSmartMessageAnnotatedString(
-            rawText = message.text,
-            highlightColor = linkHighlightColor
-        )
+    val annotatedMessageText = remember(message.text) {
+        buildSmartMessageAnnotatedString(rawText = message.text)
     }
 
     val timeColor = if (isOutgoing)
@@ -1164,8 +1155,7 @@ private fun BubbleMessageContent(
 }
 
 private fun buildSmartMessageAnnotatedString(
-    rawText: String,
-    highlightColor: Color
+    rawText: String
 ): AnnotatedString {
     if (rawText.isEmpty()) return AnnotatedString("")
 
@@ -1195,7 +1185,7 @@ private fun buildSmartMessageAnnotatedString(
 
             addStyle(
                 style = SpanStyle(
-                    color = highlightColor,
+                    fontWeight = FontWeight.Medium,
                     textDecoration = TextDecoration.Underline
                 ),
                 start = start,
@@ -1225,7 +1215,7 @@ private fun buildSmartMessageAnnotatedString(
             if (normalizedMobile != null) {
                 addStyle(
                     style = SpanStyle(
-                        color = highlightColor,
+                        fontWeight = FontWeight.Medium,
                         textDecoration = TextDecoration.Underline
                     ),
                     start = start,
