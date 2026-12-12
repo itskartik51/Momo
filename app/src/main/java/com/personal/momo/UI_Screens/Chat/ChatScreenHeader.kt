@@ -119,6 +119,36 @@ internal val DeleteIcon: ImageVector by lazy {
     ).build()
 }
 
+private val VideoCallHeaderIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "VideoCallHeader",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4zM15 16H5V8h10v8z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val VoiceCallHeaderIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "VoiceCallHeader",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M6.54 5c.06.89.21 1.76.45 2.59l-1.2 1.2c-.41-1.2-.67-2.47-.76-3.79h1.51m9.86 12.02c.85.24 1.72.39 2.6.45v1.49c-1.32-.09-2.59-.35-3.8-.75l1.2-1.19M7.5 3H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.49c0-.55-.45-1-1-1-1.24 0-2.45-.2-3.57-.57-.1-.04-.21-.05-.31-.05-.26 0-.51.1-.71.29l-2.2 2.2c-2.83-1.45-5.15-3.76-6.59-6.59l2.2-2.2c.28-.28.36-.67.25-1.02C8.7 6.45 8.5 5.25 8.5 4c0-.55-.45-1-1-1z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
 data class LastSeenDetails(
     val prefix: String,
     val time: String
@@ -241,7 +271,9 @@ internal fun ChatTopHeader(
     lastSeen: Long,
     isTyping: Boolean,
     onAvatarClick: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onVideoCallClick: () -> Unit = {},
+    onVoiceCallClick: () -> Unit = {}
 ) {
     val onlineSubtitleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
     val offlineSubtitleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
@@ -332,7 +364,7 @@ internal fun ChatTopHeader(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
-                if (inChat || isTyping) {
+                if (inChat) {
                     Text(
                         text = "online",
                         fontSize = 13.sp,
@@ -349,8 +381,8 @@ internal fun ChatTopHeader(
                     if (lastSeenDetails != null) {
                         var showPrefix by remember(lastSeen) { mutableStateOf(true) }
 
-                        LaunchedEffect(lastSeen, inChat, isTyping) {
-                            if (!inChat && !isTyping) {
+                        LaunchedEffect(lastSeen, inChat) {
+                            if (!inChat) {
                                 showPrefix = true
                                 delay(2500L)
                                 showPrefix = false
@@ -416,6 +448,46 @@ internal fun ChatTopHeader(
                         )
                     }
                 }
+            }
+
+            Spacer(modifier = Modifier.width(4.dp))
+
+            // Dummy Video Call Icon (WhatsApp style)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .bounceClick(scaleDown = 0.90f) {
+                        onVideoCallClick()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = VideoCallHeaderIcon,
+                    contentDescription = "Video Call",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Dummy Voice Call Icon (WhatsApp style)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .bounceClick(scaleDown = 0.90f) {
+                        onVoiceCallClick()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = VoiceCallHeaderIcon,
+                    contentDescription = "Voice Call",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
     }
