@@ -1,9 +1,11 @@
 package com.personal.momo.UI_Screens.Chat
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.util.Base64
 import android.util.LruCache
 import androidx.compose.animation.core.LinearEasing
@@ -55,7 +57,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import com.personal.momo.UI_Screens.Chat.Media.MediaCompressor
 import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayer
 import com.personal.momo.UI_Screens.bounceClick
@@ -68,6 +73,9 @@ internal object MediaRenderCache {
     private val blurCache = LruCache<String, Bitmap>(150)
     private val fileCache = LruCache<String, File>(300)
 
+    @Volatile
+    private var sharedStickerLoader: ImageLoader? = null
+
     fun getAspectRatio(id: String): Float? = ratioCache.get(id)
     fun putAspectRatio(id: String, ratio: Float) { ratioCache.put(id, ratio) }
 
@@ -76,6 +84,24 @@ internal object MediaRenderCache {
 
     fun getFile(path: String): File? = fileCache.get(path)
     fun putFile(path: String, file: File) { fileCache.put(path, file) }
+
+    fun getStickerImageLoader(context: Context): ImageLoader {
+        val existing = sharedStickerLoader
+        if (existing != null) return existing
+        return synchronized(this) {
+            sharedStickerLoader ?: ImageLoader.Builder(context.applicationContext)
+                .components {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        add(ImageDecoderDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
+                }
+                .crossfade(false)
+                .build()
+                .also { sharedStickerLoader = it }
+        }
+    }
 }
 
 private val PlayArrowIcon: ImageVector by lazy {
@@ -106,6 +132,123 @@ private val DownloadArrowIcon: ImageVector by lazy {
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).build()
+}
+
+@Composable
+internal fun StickerBubbleContent(
+    message: ChatMessage,
+    replyToMessage: ChatMessage? = null,
+    isOutgoing: Boolean,
+    isLastInGroup: Boolean,
+    formattedTime: String,
+    myCode: Int,
+    partnerDisplayName: String,
+    onReplyClick: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val stickerLoader = remember(context) { MediaRenderCache.getStickerImageLoader(context) }
+
+    var stickerFile by remember(message.id, message.localPath, message.fileId) {
+        val byPath = MomoStorage.resolveLocalMediaFile(context, message.localPath)
+        val resolved = byPath ?: MomoStorage.findStickerFileById(context, message.fileId)
+        mutableStateOf(resolved)
+    }
+
+    LaunchedEffect(message.id, message.localPath, message.fileId, stickerFile) {
+        if (stickerFile == null) {
+            if (!message.fileId.isNullOrBlank()) {
+                ChatEngine.downloadMediaMessage(context, message)
+            }
+            for (attempt in 1..30) {
+                delay(120L)
+                val found = MomoStorage.resolveLocalMediaFile(context, message.localPath)
+                    ?: MomoStorage.findStickerFileById(context, message.fileId)
+                if (found != null && found.exists() && found.length() > 0L) {
+                    stickerFile = found
+                    break
+                }
+            }
+        }
+    }
+
+    Column(
+        horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+    ) {
+        if (replyToMessage != null) {
+            Box(
+                modifier = Modifier
+                    .width(196.dp)
+                    .padding(bottom = 4.dp)
+            ) {
+                QuotedReplySnippet(
+                    replyMessage = replyToMessage,
+                    myCode = myCode,
+                    partnerDisplayName = partnerDisplayName,
+                    isOutgoing = isOutgoing,
+                    onReplyClick = onReplyClick
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier.size(148.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (stickerFile != null) {
+                AsyncImage(
+                    model = stickerFile,
+                    imageLoader = stickerLoader,
+                    contentDescription = "Sticker",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(96.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.White.copy(alpha = 0.06f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        color = Color.White.copy(alpha = 0.70f),
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
+        }
+
+        if (isLastInGroup) {
+            Spacer(modifier = Modifier.height(3.dp))
+
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (isOutgoing) Color(0xFF2B0914).copy(alpha = 0.72f)
+                        else Color(0xFF1B1C24).copy(alpha = 0.72f)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = formattedTime,
+                    fontSize = 11.5.sp,
+                    color = Color.White.copy(alpha = 0.92f),
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
+                )
+
+                if (isOutgoing) {
+                    BubbleStatusTicks(status = message.status)
+                }
+            }
+        }
+    }
 }
 
 @Composable
