@@ -1,9 +1,21 @@
 package com.personal.momo.UI_Screens.Chat
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,7 +81,9 @@ import androidx.compose.ui.unit.sp
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 
 private val MomoCrimsonHighlightBase = Color(0xFFFF2E63)
 private val TailExtensionWidth = 6.dp
@@ -162,6 +176,107 @@ internal class WhatsAppBubbleShape(
             }
         }
         return Outline.Generic(path)
+    }
+}
+
+@Composable
+internal fun TypingIndicatorBubbleRow(
+    isVisible: Boolean
+) {
+    val density = LocalDensity.current
+    val maxBouncePx = with(density) { 4.2.dp.toPx() }
+    val dotColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f)
+
+    val typingBubbleShape = remember {
+        WhatsAppBubbleShape(
+            isOutgoing = false,
+            hasTail = true
+        )
+    }
+
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = fadeIn(
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+        ) + expandVertically(
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Bottom
+        ) + scaleIn(
+            initialScale = 0.82f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            transformOrigin = TransformOrigin(pivotFractionX = 0f, pivotFractionY = 1f)
+        ),
+        exit = fadeOut(
+            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
+        ) + shrinkVertically(
+            animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+            shrinkTowards = Alignment.Bottom
+        ) + scaleOut(
+            targetScale = 0.82f,
+            animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+            transformOrigin = TransformOrigin(pivotFractionX = 0f, pivotFractionY = 1f)
+        )
+    ) {
+        val infiniteTransition = rememberInfiniteTransition(label = "WhatsAppTypingWave")
+        val cycleProgress by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1050, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "TypingWaveCycle"
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 8.5.dp),
+            horizontalArrangement = Arrangement.Start,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = typingBubbleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                ),
+                shadowElevation = 1.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(start = TailExtensionWidth)
+                        .padding(horizontal = 15.dp, vertical = 13.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (dotIndex in 0 until 3) {
+                        val phaseStart = dotIndex * 0.16f
+                        val localPhase = ((cycleProgress - phaseStart + 1f) % 1f)
+                        val wave = if (localPhase in 0f..0.52f) {
+                            sin((localPhase / 0.52f) * PI).toFloat()
+                        } else {
+                            0f
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(7.5.dp)
+                                .graphicsLayer {
+                                    translationY = -maxBouncePx * wave
+                                    val dotScale = 0.90f + (0.16f * wave)
+                                    scaleX = dotScale
+                                    scaleY = dotScale
+                                    alpha = 0.45f + (0.55f * wave)
+                                }
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
