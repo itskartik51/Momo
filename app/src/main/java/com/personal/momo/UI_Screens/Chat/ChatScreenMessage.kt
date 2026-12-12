@@ -5,10 +5,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -308,23 +310,23 @@ internal fun MessageBubbleRow(
     val coroutineScope = rememberCoroutineScope()
 
     val triggerThresholdPx = with(density) { 45.dp.toPx() }
-    val entrySlideOffsetPx = with(density) { 14.dp.toPx() }
+    val entrySlideOffsetPx = with(density) { 10.dp.toPx() }
 
     val offsetX = remember { Animatable(0f) }
     var isTriggered by remember { mutableStateOf(false) }
 
-    // Single-layer GPU entry animation (scale + upward slide + fade) anchored at bottom corner
+    // Frame-0 WhatsApp-style corner pop-in animation (spring scale + fade from bottom corner)
     val entryProgress = remember(message.id) {
         Animatable(if (shouldAnimateEntry) 0f else 1f)
     }
 
-    LaunchedEffect(message.id, shouldAnimateEntry) {
-        if (shouldAnimateEntry && entryProgress.value < 1f) {
+    LaunchedEffect(message.id) {
+        if (entryProgress.value < 1f) {
             entryProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = 230,
-                    easing = FastOutSlowInEasing
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = Spring.StiffnessMediumLow
                 )
             )
             onEntryAnimationFinished(message.id)
@@ -526,12 +528,12 @@ internal fun MessageBubbleRow(
                         .wrapContentSize()
                         .graphicsLayer {
                             val p = entryProgress.value
-                            if (p < 1f) {
-                                val scale = 0.80f + (0.20f * p)
+                            if (p != 1f) {
+                                val scale = 0.72f + (0.28f * p)
                                 scaleX = scale
                                 scaleY = scale
-                                alpha = (p * 1.45f).coerceIn(0f, 1f)
-                                translationY = entrySlideOffsetPx * (1f - p)
+                                alpha = (p * 1.6f).coerceIn(0f, 1f)
+                                translationY = entrySlideOffsetPx * (1f - p).coerceAtLeast(0f)
                                 transformOrigin = TransformOrigin(
                                     pivotFractionX = if (isOutgoing) 1f else 0f,
                                     pivotFractionY = 1f
@@ -554,12 +556,12 @@ internal fun MessageBubbleRow(
                         .wrapContentSize()
                         .graphicsLayer {
                             val p = entryProgress.value
-                            if (p < 1f) {
-                                val scale = 0.82f + (0.18f * p)
+                            if (p != 1f) {
+                                val scale = 0.78f + (0.22f * p)
                                 scaleX = scale
                                 scaleY = scale
-                                alpha = (p * 1.45f).coerceIn(0f, 1f)
-                                translationY = entrySlideOffsetPx * (1f - p)
+                                alpha = (p * 1.6f).coerceIn(0f, 1f)
+                                translationY = entrySlideOffsetPx * (1f - p).coerceAtLeast(0f)
                                 transformOrigin = TransformOrigin(
                                     pivotFractionX = if (isOutgoing) 1f else 0f,
                                     pivotFractionY = 1f
