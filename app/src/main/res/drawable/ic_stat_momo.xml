@@ -5,19 +5,8 @@
     android:viewportWidth="240"
     android:viewportHeight="240">
 
-    <!-- Background Bold MOMO (Translucent Monochrome Silhouette for Status Bar Contrast) -->
     <path
         android:fillColor="#FFFFFF"
-        android:fillAlpha="0.45"
         android:fillType="evenOdd"
-        android:pathData="M6,156 L6,84 L31,127 L56,84 L56,156 L44,156 L44,121 L31,143 L18,121 L18,156 Z M88,88 A32,32 0 1,0 88,152 A32,32 0 1,0 88,88 Z M88,104 A16,16 0 1,1 88,136 A16,16 0 1,1 88,104 Z M120,156 L120,84 L145,127 L170,84 L170,156 L158,156 L158,121 L145,143 L132,121 L132,156 Z M202,88 A32,32 0 1,0 202,152 A32,32 0 1,0 202,88 Z M202,104 A16,16 0 1,1 202,136 A16,16 0 1,1 202,104 Z" />
-
-    <!-- Foreground Cursive momo (Solid High-Contrast White Stroke) -->
-    <path
-        android:fillColor="@android:color/transparent"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="6.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M20,118 C20,103 31,103 31,116 L31,134 C31,103 44,103 44,116 L44,134 C44,103 57,103 57,116 L57,128 C57,135 64,136 72,126 C76,105 98,104 101,118 C103,132 81,136 75,123 C71,112 84,105 99,112 C107,116 112,124 118,124 C122,103 133,103 133,116 L133,134 C133,103 146,103 146,116 L146,134 C146,103 159,103 159,116 L159,128 C159,135 166,136 174,126 C178,105 200,104 203,118 C205,132 183,136 177,123 C173,112 186,105 201,112 C206,114 211,113 216,111" />
+        android:pathData="M12,148 L12,92 L20.5,92 L38,122 L55.5,92 L64,92 L64,148 L54.5,148 L54.5,109.5 L40.2,133.5 L35.8,133.5 L21.5,109.5 L21.5,148 Z M94,91 A22,29 0 1,0 94,149 A22,29 0 1,0 94,91 Z M94,100.5 A12.5,19.5 0 1,1 94,139.5 A12.5,19.5 0 1,1 94,100.5 Z M124,148 L124,92 L132.5,92 L150,122 L167.5,92 L176,92 L176,148 L166.5,148 L166.5,109.5 L152.2,133.5 L147.8,133.5 L133.5,109.5 L133.5,148 Z M206,91 A22,29 0 1,0 206,149 A22,29 0 1,0 206,91 Z M206,100.5 A12.5,19.5 0 1,1 206,139.5 A12.5,19.5 0 1,1 206,100.5 Z" />
 </vector>
