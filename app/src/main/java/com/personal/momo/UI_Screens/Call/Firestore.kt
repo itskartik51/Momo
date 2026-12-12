@@ -5,6 +5,7 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
@@ -20,7 +21,7 @@ data class CallLogItem(
  * Hybrid Signaling & Logging Architecture:
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes,
  *   bidirectional WebRTC SDP/ICE renegotiation, and live Voice <-> Video switch negotiation.
- * - Firestore: Document 'App/call_logs' storing call records as timestamp -> [callerCode, durationSeconds].
+ * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
     private val firestore: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
@@ -40,6 +41,8 @@ object FirestoreCallService {
 
     private const val APP_COLLECTION = "App"
     private const val CALL_LOGS_DOCUMENT = "call_logs"
+    private const val LONGEST_CALL_KEY = "longest_call"
+    private const val MAX_CALL_LOGS = 100
     private const val STALE_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
 
@@ -301,42 +304,166 @@ object FirestoreCallService {
         }
     }
 
+    /**
+     * Logs a call entry, keeps max 100 latest call logs in Firestore, and preserves/updates
+     * the all-time 'longest_call' record even when regular logs exceed 100 entries.
+     */
     fun logCall(timestamp: Long, callerCode: Int, durationSeconds: Int) {
-        val key = timestamp.toString()
-        val entryData = mapOf(
-            key to listOf(callerCode, durationSeconds)
-        )
+        val docRef = firestore.collection(APP_COLLECTION).document(CALL_LOGS_DOCUMENT)
+        val newKey = timestamp.toString()
 
-        firestore.collection(APP_COLLECTION)
-            .document(CALL_LOGS_DOCUMENT)
-            .set(entryData, SetOptions.merge())
+        docRef.get()
+            .addOnSuccessListener { snapshot ->
+                val rawData = snapshot?.data ?: emptyMap<String, Any>()
+
+                val regularEntries = mutableMapOf<String, CallLogItem>()
+                for ((key, value) in rawData) {
+                    if (key == LONGEST_CALL_KEY) continue
+                    val ts = key.toLongOrNull() ?: continue
+                    val list = value as? List<*> ?: continue
+                    val code = (list.getOrNull(0) as? Number)?.toInt() ?: 1
+                    val dur = (list.getOrNull(1) as? Number)?.toInt() ?: 0
+                    regularEntries[key] = CallLogItem(
+                        id = key,
+                        timestamp = ts,
+                        callerCode = code,
+                        durationSeconds = dur
+                    )
+                }
+
+                // Add/update the new call entry
+                regularEntries[newKey] = CallLogItem(
+                    id = newKey,
+                    timestamp = timestamp,
+                    callerCode = callerCode,
+                    durationSeconds = durationSeconds
+                )
+
+                // Determine all-time longest call across stored longest_call, existing logs, and new call
+                val storedLongest = parseLongestCall(rawData[LONGEST_CALL_KEY])
+                val maxExistingRegular = regularEntries.values
+                    .filter { it.durationSeconds > 0 }
+                    .maxByOrNull { it.durationSeconds }
+
+                var bestLongest: CallLogItem? = listOfNotNull(storedLongest, maxExistingRegular)
+                    .filter { it.durationSeconds > 0 }
+                    .maxByOrNull { it.durationSeconds }
+
+                if (durationSeconds > 0 && (bestLongest == null || durationSeconds > bestLongest.durationSeconds)) {
+                    bestLongest = CallLogItem(
+                        id = LONGEST_CALL_KEY,
+                        timestamp = timestamp,
+                        callerCode = callerCode,
+                        durationSeconds = durationSeconds
+                    )
+                }
+
+                // Keep only the latest 100 call entries
+                val trimmedTop100 = regularEntries.values
+                    .sortedByDescending { it.timestamp }
+                    .take(MAX_CALL_LOGS)
+
+                val finalDocMap = hashMapOf<String, Any>()
+                for (item in trimmedTop100) {
+                    finalDocMap[item.timestamp.toString()] = listOf(item.callerCode, item.durationSeconds)
+                }
+                if (bestLongest != null && bestLongest.durationSeconds > 0) {
+                    finalDocMap[LONGEST_CALL_KEY] = listOf(
+                        bestLongest.timestamp,
+                        bestLongest.callerCode,
+                        bestLongest.durationSeconds
+                    )
+                }
+
+                // Full document set prunes any 101st+ oldest call keys from Firestore
+                docRef.set(finalDocMap)
+            }
+            .addOnFailureListener {
+                // Offline fallback so call log still caches locally
+                val fallbackData = hashMapOf<String, Any>(
+                    newKey to listOf(callerCode, durationSeconds)
+                )
+                docRef.set(fallbackData, SetOptions.merge())
+            }
     }
 
     fun observeCallLogs(onLogsUpdated: (List<CallLogItem>) -> Unit): ListenerRegistration {
-        return firestore.collection(APP_COLLECTION)
-            .document(CALL_LOGS_DOCUMENT)
-            .addSnapshotListener { snapshot, _ ->
-                if (snapshot == null || !snapshot.exists()) {
-                    onLogsUpdated(emptyList())
-                    return@addSnapshotListener
-                }
+        return observeCallLogsWithLongest { logs, _ ->
+            onLogsUpdated(logs)
+        }
+    }
 
-                val rawData = snapshot.data ?: emptyMap<String, Any>()
-                val parsedLogs = rawData.mapNotNull { (key, value) ->
-                    val ts = key.toLongOrNull() ?: return@mapNotNull null
-                    val arrayList = value as? List<*> ?: return@mapNotNull null
-                    val callerCode = (arrayList.getOrNull(0) as? Number)?.toInt() ?: 1
-                    val duration = (arrayList.getOrNull(1) as? Number)?.toInt() ?: 0
-
-                    CallLogItem(
-                        id = key,
-                        timestamp = ts,
-                        callerCode = callerCode,
-                        durationSeconds = duration
-                    )
-                }.sortedByDescending { it.timestamp }
-
-                onLogsUpdated(parsedLogs)
+    fun observeCallLogsWithLongest(
+        onLogsUpdated: (logs: List<CallLogItem>, longestCall: CallLogItem?) -> Unit
+    ): ListenerRegistration {
+        val docRef = firestore.collection(APP_COLLECTION).document(CALL_LOGS_DOCUMENT)
+        return docRef.addSnapshotListener { snapshot, _ ->
+            if (snapshot == null || !snapshot.exists()) {
+                onLogsUpdated(emptyList(), null)
+                return@addSnapshotListener
             }
+
+            val rawData = snapshot.data ?: emptyMap<String, Any>()
+            val allParsedLogs = rawData.mapNotNull { (key, value) ->
+                if (key == LONGEST_CALL_KEY) return@mapNotNull null
+                val ts = key.toLongOrNull() ?: return@mapNotNull null
+                val arrayList = value as? List<*> ?: return@mapNotNull null
+                val callerCode = (arrayList.getOrNull(0) as? Number)?.toInt() ?: 1
+                val duration = (arrayList.getOrNull(1) as? Number)?.toInt() ?: 0
+
+                CallLogItem(
+                    id = key,
+                    timestamp = ts,
+                    callerCode = callerCode,
+                    durationSeconds = duration
+                )
+            }.sortedByDescending { it.timestamp }
+
+            val storedLongest = parseLongestCall(rawData[LONGEST_CALL_KEY])
+            val maxInList = allParsedLogs
+                .filter { it.durationSeconds > 0 }
+                .maxByOrNull { it.durationSeconds }
+
+            val effectiveLongest = listOfNotNull(storedLongest, maxInList)
+                .filter { it.durationSeconds > 0 }
+                .maxByOrNull { it.durationSeconds }
+
+            // Auto-prune if database has more than 100 entries (e.g. after offline sync)
+            if (allParsedLogs.size > MAX_CALL_LOGS) {
+                val overflowItems = allParsedLogs.drop(MAX_CALL_LOGS)
+                val cleanupUpdates = hashMapOf<String, Any>()
+                for (oldItem in overflowItems) {
+                    cleanupUpdates[oldItem.id] = FieldValue.delete()
+                }
+                if (effectiveLongest != null && effectiveLongest.durationSeconds > 0) {
+                    cleanupUpdates[LONGEST_CALL_KEY] = listOf(
+                        effectiveLongest.timestamp,
+                        effectiveLongest.callerCode,
+                        effectiveLongest.durationSeconds
+                    )
+                }
+                docRef.update(cleanupUpdates)
+            }
+
+            onLogsUpdated(allParsedLogs.take(MAX_CALL_LOGS), effectiveLongest)
+        }
+    }
+
+    private fun parseLongestCall(rawValue: Any?): CallLogItem? {
+        val list = rawValue as? List<*> ?: return null
+        return when {
+            list.size >= 3 -> {
+                val ts = (list.getOrNull(0) as? Number)?.toLong() ?: 0L
+                val code = (list.getOrNull(1) as? Number)?.toInt() ?: 1
+                val dur = (list.getOrNull(2) as? Number)?.toInt() ?: 0
+                if (dur > 0) CallLogItem(id = LONGEST_CALL_KEY, timestamp = ts, callerCode = code, durationSeconds = dur) else null
+            }
+            list.size == 2 -> {
+                val ts = (list.getOrNull(0) as? Number)?.toLong() ?: 0L
+                val dur = (list.getOrNull(1) as? Number)?.toInt() ?: 0
+                if (dur > 0) CallLogItem(id = LONGEST_CALL_KEY, timestamp = ts, callerCode = 1, durationSeconds = dur) else null
+            }
+            else -> null
+        }
     }
 }
