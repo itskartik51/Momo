@@ -219,7 +219,9 @@ fun ChatScreen(
         messagesList.filter { it.id in selectedMessageIds }
     }
     val canEdit = remember(selectedMessages, myCode) {
-        selectedMessages.size == 1 && selectedMessages.first().senderId == myCode
+        selectedMessages.size == 1 &&
+            selectedMessages.first().senderId == myCode &&
+            selectedMessages.first().mediaType == 0
     }
     val canUnsend = remember(selectedMessages, myCode) {
         selectedMessages.isNotEmpty() && selectedMessages.all { it.senderId == myCode }
@@ -942,6 +944,21 @@ fun ChatScreen(
                             galleryLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
+                        },
+                        onStickerReceived = { stickerUri ->
+                            ChatEngine.setTyping(context, false)
+                            ChatEngine.sendStickerMessage(
+                                context = context,
+                                stickerUri = stickerUri,
+                                replyToId = replyingToMessage?.id
+                            )
+                            replyingToMessage = null
+                            editingMessage = null
+                            coroutineScope.launch {
+                                if (reversedMessages.isNotEmpty()) {
+                                    listState.animateScrollToItem(0)
+                                }
+                            }
                         },
                         onSend = {
                             val cleanText = inputTextFieldValue.text.trim()
