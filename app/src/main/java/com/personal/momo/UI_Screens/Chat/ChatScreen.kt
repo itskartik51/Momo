@@ -244,9 +244,9 @@ fun ChatScreen(
                     null
                 } else {
                     val hasInlinePillAtTop = visibleItems.any { itemInfo ->
-                        val idx = itemInfo.index
-                        val msg = reversedMessages.getOrNull(idx)
-                        val olderMsg = reversedMessages.getOrNull(idx + 1)
+                        val msgIdx = itemInfo.index - 1
+                        val msg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx) else null
+                        val olderMsg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx + 1) else null
                         val isFirstOfDay = msg != null && (olderMsg == null || !isSameDay(msg.timestamp, olderMsg.timestamp))
                         if (isFirstOfDay) {
                             val itemTopEdge = itemInfo.offset + itemInfo.size
@@ -260,11 +260,11 @@ fun ChatScreen(
                         null
                     } else {
                         val topItem = visibleItems
-                            .filter { it.offset < viewportTop }
+                            .filter { it.index > 0 && it.offset < viewportTop }
                             .maxByOrNull { it.index }
-                            ?: visibleItems.maxByOrNull { it.index }
+                            ?: visibleItems.filter { it.index > 0 }.maxByOrNull { it.index }
 
-                        val topMsg = topItem?.let { reversedMessages.getOrNull(it.index) }
+                        val topMsg = topItem?.let { reversedMessages.getOrNull(it.index - 1) }
                         topMsg?.let { formatChatDateHeader(it.timestamp) }
                     }
                 }
@@ -470,6 +470,12 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(partnerPresence.isTyping) {
+        if (partnerPresence.isTyping && !isSelectionMode && listState.firstVisibleItemIndex <= 1) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     if (showDeleteDialog) {
         DeleteMessagesDialog(
             selectedCount = selectedMessageIds.size,
@@ -624,6 +630,12 @@ fun ChatScreen(
                     contentPadding = PaddingValues(top = 8.dp, bottom = 6.dp),
                     verticalArrangement = Arrangement.Bottom
                 ) {
+                    item(key = "partner_typing_indicator") {
+                        TypingIndicatorBubbleRow(
+                            isVisible = partnerPresence.isTyping
+                        )
+                    }
+
                     itemsIndexed(reversedMessages, key = { _, message -> message.id }) { index, message ->
                         val isOutgoing = message.senderId == myCode
                         val isSelected = selectedMessageIds.contains(message.id)
@@ -724,14 +736,15 @@ fun ChatScreen(
                                     } else if (!targetReplyId.startsWith("STATUS_")) {
                                         val targetIndex = reversedMessages.indexOfFirst { it.id == targetReplyId }
                                         if (targetIndex >= 0) {
-                                            val isAlreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIndex }
+                                            val listItemIndex = targetIndex + 1
+                                            val isAlreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == listItemIndex }
 
                                             if (!isAlreadyVisible) {
                                                 coroutineScope.launch {
                                                     val viewportHeight = listState.layoutInfo.viewportSize.height
                                                     val centerOffset = -(viewportHeight / 2 - with(density) { 36.dp.roundToPx() })
                                                     listState.animateScrollToItem(
-                                                        index = targetIndex,
+                                                        index = listItemIndex,
                                                         scrollOffset = centerOffset
                                                     )
                                                 }
@@ -756,7 +769,8 @@ fun ChatScreen(
                                     coroutineScope.launch {
                                         val targetIndex = reversedMessages.indexOfFirst { it.id == targetId }
                                         if (targetIndex >= 0) {
-                                            val visibleInfo = listState.layoutInfo.visibleItemsInfo.find { it.index == targetIndex }
+                                            val listItemIndex = targetIndex + 1
+                                            val visibleInfo = listState.layoutInfo.visibleItemsInfo.find { it.index == listItemIndex }
                                             if (visibleInfo != null) {
                                                 val keyboardHeightDp = KeyboardHeightHelper.getCachedKeyboardHeight(context)
                                                 val pickerTotalHeightPx = with(density) { (keyboardHeightDp + 48f).dp.roundToPx() }
@@ -766,14 +780,14 @@ fun ChatScreen(
                                                 if (visibleInfo.offset < deltaHeightPx) {
                                                     delay(50L)
                                                     listState.animateScrollToItem(
-                                                        index = targetIndex,
+                                                        index = listItemIndex,
                                                         scrollOffset = with(density) { 10.dp.roundToPx() }
                                                     )
                                                 } else {
                                                     delay(20L)
                                                     val desiredOffset = (visibleInfo.offset - deltaHeightPx).coerceAtLeast(0)
                                                     listState.scrollToItem(
-                                                        index = targetIndex,
+                                                        index = listItemIndex,
                                                         scrollOffset = desiredOffset
                                                     )
                                                 }
