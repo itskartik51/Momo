@@ -1,10 +1,7 @@
 package com.personal.momo.UI_Screens.Chat
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import com.personal.momo.UI_Screens.Chat.Companion.CompanionClient
 import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +13,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 
@@ -38,22 +34,22 @@ import java.security.MessageDigest
  *       └── Updates/
  */
 object MomoStorage {
-    fun ensureNoMediaFile(dir: File) {
-        try {
-            if (!dir.exists()) dir.mkdirs()
-            val noMedia = File(dir, ".nomedia")
-            if (!noMedia.exists()) {
-                noMedia.createNewFile()
-            }
-        } catch (_: Exception) {}
-    }
-
     fun getMomoDir(context: Context): File {
         val mediaDirs = context.externalMediaDirs
         val base = mediaDirs.firstOrNull() ?: context.filesDir
         val momoDir = File(base, "Momo")
         if (!momoDir.exists()) momoDir.mkdirs()
         return momoDir
+    }
+
+    fun ensureNoMediaFile(dir: File) {
+        try {
+            if (!dir.exists()) dir.mkdirs()
+            val noMediaFile = File(dir, ".nomedia")
+            if (!noMediaFile.exists()) {
+                noMediaFile.createNewFile()
+            }
+        } catch (_: Exception) {}
     }
 
     fun getChatDir(context: Context): File = File(getMomoDir(context), "Chat").apply {
@@ -85,96 +81,42 @@ object MomoStorage {
         if (!exists()) mkdirs()
     }
 
-    fun listSavedStickers(context: Context): List<File> {
-        val dir = getStickersDir(context)
-        val allowedExts = setOf("webp", "png", "gif", "jpg", "jpeg")
-        return dir.listFiles()
-            ?.filter { file ->
-                file.isFile &&
-                    file.length() > 0L &&
-                    !file.name.startsWith(".") &&
-                    !file.name.endsWith(".tmp", ignoreCase = true) &&
-                    file.extension.lowercase() in allowedExts
-            }
-            ?.sortedByDescending { it.lastModified() }
-            ?: emptyList()
-    }
-
-    /**
-     * Normalizes sticker bytes (keeps animated WebP/GIF intact; converts static PNG/JPG to WebP),
-     * computes SHA-256 fingerprint, and deduplicates in Media/Stickers/STK_<hash>.webp.
-     */
-    fun saveOrReuseStickerBytes(context: Context, rawBytes: ByteArray): Pair<String, File> {
-        val normalizedBytes = normalizeStickerBytes(rawBytes)
-        val hash = computeSha256Hex(normalizedBytes)
-        val stickersDir = getStickersDir(context)
-        val targetFile = File(stickersDir, "STK_${hash}.webp")
-
-        if (targetFile.exists() && targetFile.length() > 0L) {
-            runCatching { targetFile.setLastModified(System.currentTimeMillis()) }
-            return hash to targetFile
-        }
-
-        targetFile.writeBytes(normalizedBytes)
-        return hash to targetFile
-    }
-
-    private fun normalizeStickerBytes(rawBytes: ByteArray): ByteArray {
-        val isWebp = rawBytes.size >= 12 &&
-            rawBytes[0] == 'R'.code.toByte() &&
-            rawBytes[1] == 'I'.code.toByte() &&
-            rawBytes[2] == 'F'.code.toByte() &&
-            rawBytes[3] == 'F'.code.toByte() &&
-            rawBytes[8] == 'W'.code.toByte() &&
-            rawBytes[9] == 'E'.code.toByte() &&
-            rawBytes[10] == 'B'.code.toByte() &&
-            rawBytes[11] == 'P'.code.toByte()
-
-        val isGif = rawBytes.size >= 6 &&
-            rawBytes[0] == 'G'.code.toByte() &&
-            rawBytes[1] == 'I'.code.toByte() &&
-            rawBytes[2] == 'F'.code.toByte()
-
-        if (isWebp || isGif) {
-            return rawBytes
-        }
-
-        return try {
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return rawBytes
-            val maxSide = 512
-            val scaled = if (decoded.width > maxSide || decoded.height > maxSide) {
-                val ratio = minOf(
-                    maxSide.toFloat() / decoded.width.toFloat(),
-                    maxSide.toFloat() / decoded.height.toFloat()
-                )
-                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
-                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
-                    if (it != decoded) decoded.recycle()
-                }
-            } else {
-                decoded
-            }
-
-            val out = ByteArrayOutputStream()
-            @Suppress("DEPRECATION")
-            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Bitmap.CompressFormat.WEBP_LOSSY
-            } else {
-                Bitmap.CompressFormat.WEBP
-            }
-            scaled.compress(format, 90, out)
-            scaled.recycle()
-            out.toByteArray().takeIf { it.isNotEmpty() } ?: rawBytes
-        } catch (_: Exception) {
-            rawBytes
-        }
-    }
-
-    private fun computeSha256Hex(bytes: ByteArray): String {
+    fun computeSha256(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val hashBytes = digest.digest(bytes)
         return hashBytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * WhatsApp-style SHA-256 deduplication:
+     * Identical sticker bytes always resolve to the same STK_<hash>.webp file
+     * without saving duplicates on disk.
+     */
+    fun saveOrGetDeduplicatedSticker(context: Context, stickerBytes: ByteArray): Pair<File, String> {
+        val hash = computeSha256(stickerBytes)
+        val stickerFileId = "STK_$hash"
+        val stickersDir = getStickersDir(context)
+        val targetFile = File(stickersDir, "$stickerFileId.webp")
+        if (!targetFile.exists() || targetFile.length() <= 0L) {
+            targetFile.writeBytes(stickerBytes)
+        }
+        return targetFile to stickerFileId
+    }
+
+    fun findStickerFileById(context: Context, fileId: String?): File? {
+        if (fileId.isNullOrBlank()) return null
+        val stickersDir = getStickersDir(context)
+        val fileName = if (fileId.endsWith(".webp", ignoreCase = true)) fileId else "$fileId.webp"
+        val candidate = File(stickersDir, fileName)
+        return if (candidate.exists() && candidate.length() > 0L) candidate else null
+    }
+
+    fun getSavedStickers(context: Context): List<File> {
+        val stickersDir = getStickersDir(context)
+        return stickersDir.listFiles()
+            ?.filter { it.isFile && !it.name.startsWith(".") && !it.name.endsWith(".tmp") && it.length() > 0L }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
     }
 
     fun saveStatusMediaToUpdates(
@@ -273,6 +215,7 @@ object ChatRepository {
     @Volatile
     private var hasUnreadableExistingFile = false
 
+    // [COMPANION] RAM-only state helpers for Guest mode (never touches disk)
     fun setGuestMessagesInMemory(messages: List<ChatMessage>) {
         _messagesFlow.value = messages
     }
@@ -691,6 +634,7 @@ object ChatRepository {
     }
 
     suspend fun deleteMessages(context: Context, messageIds: Set<String>) = withContext(Dispatchers.IO) {
+        // [COMPANION] Forward Delete-For-Me action from Guest to Host
         if (CompanionSessionStore.isGuestMode) {
             if (messageIds.isNotEmpty()) {
                 CompanionClient.sendDeleteForMe(messageIds)
