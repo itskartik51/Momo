@@ -188,6 +188,7 @@ object PrefWallpaperManager {
     @Volatile
     private var activeDownloadingFileId: String? = null
 
+    // [COMPANION] In-memory wallpaper injection for Guest mode (volatile only, wiped on disconnect)
     fun applyGuestWallpaperInMemory(config: WallpaperConfig, file: File?) {
         _configFlow.value = config
         _localFileFlow.value = file
@@ -213,6 +214,7 @@ object PrefWallpaperManager {
     }
 
     fun init(context: Context) {
+        // [COMPANION] Guest mode never connects to Firebase or persists wallpaper files
         if (CompanionSessionStore.isGuestMode) return
         if (isInitialized) return
         isInitialized = true
@@ -387,7 +389,7 @@ object PrefWallpaperManager {
             val dir = getWallpaperDir(context)
             val keepName = if (keepFileId.isNotBlank()) "$keepFileId.jpg" else ""
             dir.listFiles()?.forEach { file ->
-                if (file.name != ".nomedia" && file.name != keepName && !file.name.endsWith(".tmp")) {
+                if (file.name != keepName && file.name != ".nomedia" && !file.name.endsWith(".tmp")) {
                     file.delete()
                 }
             }
