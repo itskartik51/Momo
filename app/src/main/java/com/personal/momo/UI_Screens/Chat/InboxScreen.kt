@@ -17,7 +17,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -130,6 +129,7 @@ fun InboxScreen(
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
     val fallbackAvatarUrl by CacheManager.avatarUrlFlow.collectAsState()
     val messages by ChatRepository.messagesFlow.collectAsState()
+    val partnerPresence by ChatEngine.partnerPresenceFlow.collectAsState()
 
     val isMomo = currentUserId.equals("Momo", ignoreCase = true)
     val mySenderCode = if (isMomo) 2 else 1
@@ -351,7 +351,7 @@ fun InboxScreen(
 
             Text(
                 text = "Updates",
-                fontSize = 17.5.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
@@ -376,7 +376,7 @@ fun InboxScreen(
 
             Text(
                 text = "Chats",
-                fontSize = 17.5.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
@@ -391,6 +391,7 @@ fun InboxScreen(
                 isOutgoing = isOutgoing,
                 deliveryStatus = deliveryStatus,
                 unreadCount = unreadCount,
+                isPartnerTyping = partnerPresence.isTyping,
                 onAvatarClick = {
                     if (partnerStatuses.isNotEmpty()) {
                         viewingPartnerStatus = true
@@ -443,10 +444,7 @@ private fun MyStatusRow(
                 orientation = Orientation.Horizontal,
                 enabled = hasStatus
             )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
+            .clickable {
                 if (!hasStatus) {
                     onAddClick()
                 } else {
@@ -462,11 +460,11 @@ private fun MyStatusRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.size(58.dp),
+                modifier = Modifier.size(60.dp),
                 contentAlignment = Alignment.Center
             ) {
                 SegmentedStatusRing(
@@ -476,7 +474,7 @@ private fun MyStatusRow(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(52.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                             .border(
@@ -500,7 +498,7 @@ private fun MyStatusRow(
                                 imageVector = Icons.Default.Person,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                         }
 
@@ -525,7 +523,7 @@ private fun MyStatusRow(
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .size(21.dp)
+                            .size(22.dp)
                             .clip(CircleShape)
                             .background(MomoPrimaryGradient)
                             .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
@@ -535,7 +533,7 @@ private fun MyStatusRow(
                             imageVector = PlusIcon,
                             contentDescription = "Add Update",
                             tint = Color.White,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
@@ -549,18 +547,18 @@ private fun MyStatusRow(
             ) {
                 Text(
                     text = if (hasStatus) "You" else "Add update",
-                    fontSize = 16.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        lineHeight = 19.sp
+                        lineHeight = 21.sp
                     )
                 )
 
-                Spacer(modifier = Modifier.height(1.5.dp))
+                Spacer(modifier = Modifier.height(3.dp))
 
                 Text(
                     text = if (hasStatus && latestStatus != null) {
@@ -568,14 +566,14 @@ private fun MyStatusRow(
                     } else {
                         "Disappears after 24 hours"
                     },
-                    fontSize = 12.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.Normal,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
-                        lineHeight = 14.sp
+                        lineHeight = 17.sp
                     )
                 )
             }
@@ -624,6 +622,7 @@ private fun InboxChatRow(
     isOutgoing: Boolean,
     deliveryStatus: Int,
     unreadCount: Int,
+    isPartnerTyping: Boolean,
     onAvatarClick: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -634,7 +633,7 @@ private fun InboxChatRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .bounceClick(scaleDown = 0.94f) {
+            .clickable {
                 onClick()
             },
         color = MaterialTheme.colorScheme.background
@@ -642,11 +641,11 @@ private fun InboxChatRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.size(58.dp),
+                modifier = Modifier.size(60.dp),
                 contentAlignment = Alignment.Center
             ) {
                 SegmentedStatusRing(
@@ -656,7 +655,7 @@ private fun InboxChatRow(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(52.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                             .border(
@@ -664,7 +663,7 @@ private fun InboxChatRow(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                                 shape = CircleShape
                             )
-                            .bounceClick(scaleDown = 0.94f) {
+                            .clickable {
                                 onAvatarClick()
                             },
                         contentAlignment = Alignment.Center
@@ -683,7 +682,7 @@ private fun InboxChatRow(
                                 imageVector = Icons.Default.Person,
                                 contentDescription = "Avatar Fallback",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
@@ -696,36 +695,59 @@ private fun InboxChatRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.Center
             ) {
-                Text(
+                EmojiText(
                     text = partnerName,
-                    fontSize = 16.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeight = 21.sp
+                    )
                 )
 
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(3.5.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (isOutgoing && deliveryStatus in 0..3) {
-                        MessageStatusTicks(status = deliveryStatus)
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-
+                if (isPartnerTyping) {
                     Text(
-                        text = lastMessage,
-                        fontSize = 13.5.sp,
-                        fontWeight = if (unreadCount > 0) FontWeight.Medium else FontWeight.Normal,
-                        color = if (unreadCount > 0)
-                            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f)
-                        else
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        text = "typing...",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(
+                            brush = MomoPrimaryGradient,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeight = 19.sp
+                        )
                     )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isOutgoing && deliveryStatus in 0..3) {
+                            MessageStatusTicks(status = deliveryStatus)
+                            Spacer(modifier = Modifier.width(5.dp))
+                        }
+
+                        EmojiText(
+                            text = lastMessage,
+                            fontSize = 14.5.sp,
+                            fontWeight = if (unreadCount > 0) FontWeight.Medium else FontWeight.Normal,
+                            color = if (unreadCount > 0)
+                                MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f)
+                            else
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                lineHeight = 19.sp
+                            )
+                        )
+                    }
                 }
             }
 
@@ -738,21 +760,24 @@ private fun InboxChatRow(
                 if (formattedTime.isNotEmpty()) {
                     Text(
                         text = formattedTime,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = if (unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (unreadCount > 0)
                             MomoRedLight
                         else
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        style = TextStyle(
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
                     )
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(5.dp))
 
                 if (unreadCount > 0) {
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                            .defaultMinSize(minWidth = 21.dp, minHeight = 21.dp)
                             .clip(CircleShape)
                             .background(MomoPrimaryGradient)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -760,14 +785,14 @@ private fun InboxChatRow(
                     ) {
                         Text(
                             text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
-                            lineHeight = 11.sp
+                            lineHeight = 12.sp
                         )
                     }
                 } else {
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(21.dp))
                 }
             }
         }
@@ -781,58 +806,58 @@ private fun MessageStatusTicks(status: Int) {
             Icon(
                 imageVector = InboxPendingClockIcon,
                 contentDescription = "Pending",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.size(14.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.size(15.5.dp)
             )
         }
         1 -> {
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = "Sent",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(15.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
+                modifier = Modifier.size(16.5.dp)
             )
         }
         2 -> {
             Box(
-                modifier = Modifier.width(19.dp),
+                modifier = Modifier.width(21.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = "Delivered",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                    modifier = Modifier.size(15.dp)
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
+                    modifier = Modifier.size(16.5.dp)
                 )
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
                     modifier = Modifier
-                        .padding(start = 5.dp)
-                        .size(15.dp)
+                        .padding(start = 5.5.dp)
+                        .size(16.5.dp)
                 )
             }
         }
         3 -> {
             val readTickColor = AquaMintColor
             Box(
-                modifier = Modifier.width(19.dp),
+                modifier = Modifier.width(21.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = "Read",
                     tint = readTickColor,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.5.dp)
                 )
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = null,
                     tint = readTickColor,
                     modifier = Modifier
-                        .padding(start = 5.dp)
-                        .size(15.dp)
+                        .padding(start = 5.5.dp)
+                        .size(16.5.dp)
                 )
             }
         }
