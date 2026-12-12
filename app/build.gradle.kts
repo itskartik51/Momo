@@ -92,7 +92,7 @@ dependencies {
     // Google Play Services Location for Proximity Tracking
     implementation("com.google.android.gms:play-services-location:21.3.0")
 
-    // Coil Image Loader + Animated WebP/GIF Sticker Decoder for Jetpack Compose
+    // Coil Image Loader + Animated WebP/GIF Sticker Support
     implementation("io.coil-kt:coil-compose:2.6.0")
     implementation("io.coil-kt:coil-gif:2.6.0")
 
