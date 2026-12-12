@@ -1,6 +1,8 @@
 package com.personal.momo.UI_Screens.Chat
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -65,11 +67,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Call.CallManager
 import com.personal.momo.UI_Screens.Chat.Preference.ChatWallpaperBackground
 import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayer
@@ -127,32 +131,69 @@ fun ChatScreen(
     val reversedMessages = remember(messagesList) { messagesList.asReversed() }
     val messageMap = remember(messagesList) { messagesList.associateBy { it.id } }
 
-    // Track live newly sent/received message IDs so initial chat history loads without animation
-    var knownMessageIds by remember { mutableStateOf<Set<String>?>(null) }
-    var animatingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Direct Call / VC Permission Launcher for Top Header Icons
+    var pendingHeaderCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val callPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val audioGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (audioGranted) {
+            pendingHeaderCallAction?.invoke()
+        }
+        pendingHeaderCallAction = null
+    }
 
-    LaunchedEffect(messagesList) {
-        val currentIds = messagesList.map { it.id }.toSet()
-        val baseline = knownMessageIds
-        if (baseline == null) {
-            if (currentIds.isNotEmpty()) {
-                knownMessageIds = currentIds
-            } else {
-                delay(250L)
-                if (knownMessageIds == null) {
-                    knownMessageIds = emptySet()
-                }
-            }
+    fun launchHeaderCall(isVideo: Boolean) {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCamera = !isVideo || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val startAction = {
+            ChatEngine.setTyping(context, false)
+            CallManager.startCall(
+                context = context,
+                callType = if (isVideo) "video" else "audio"
+            )
+        }
+
+        if (hasAudio && hasCamera) {
+            startAction()
         } else {
-            val addedIds = currentIds - baseline
-            knownMessageIds = currentIds
-            if (addedIds.isNotEmpty() && addedIds.size <= 3) {
-                val newestThreeIds = messagesList.takeLast(3).map { it.id }.toSet()
-                val liveBottomAdded = addedIds.intersect(newestThreeIds)
-                if (liveBottomAdded.isNotEmpty()) {
-                    animatingMessageIds = animatingMessageIds + liveBottomAdded
-                }
-            }
+            pendingHeaderCallAction = startAction
+            val permsToRequest = buildList {
+                if (!hasAudio) add(Manifest.permission.RECORD_AUDIO)
+                if (isVideo && !hasCamera) add(Manifest.permission.CAMERA)
+            }.toTypedArray()
+            callPermissionsLauncher.launch(permsToRequest)
+        }
+    }
+
+    // Track initial history IDs synchronously so frame-0 entry animation triggers on live new messages
+    val initialKnownIds = remember {
+        messagesList.mapTo(mutableSetOf()) { it.id }
+    }
+    var hasCapturedBaseline by remember {
+        mutableStateOf(messagesList.isNotEmpty())
+    }
+    var completedEntryAnimationIds by remember {
+        mutableStateOf(emptySet<String>())
+    }
+
+    if (!hasCapturedBaseline && messagesList.isNotEmpty()) {
+        initialKnownIds.addAll(messagesList.map { it.id })
+        hasCapturedBaseline = true
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasCapturedBaseline) {
+            delay(200L)
+            hasCapturedBaseline = true
         }
     }
 
@@ -599,6 +640,12 @@ fun ChatScreen(
                         ChatEngine.setTyping(context, false)
                         ChatEngine.setChatScreenActive(context, false)
                         onBack()
+                    },
+                    onVideoCallClick = {
+                        launchHeaderCall(isVideo = true)
+                    },
+                    onVoiceCallClick = {
+                        launchHeaderCall(isVideo = false)
                     }
                 )
             }
@@ -640,7 +687,10 @@ fun ChatScreen(
                         val isOutgoing = message.senderId == myCode
                         val isSelected = selectedMessageIds.contains(message.id)
                         val isHighlighted = message.id == highlightedMessageId
-                        val shouldAnimateEntry = animatingMessageIds.contains(message.id)
+                        val shouldAnimateEntry = hasCapturedBaseline &&
+                            index <= 2 &&
+                            !initialKnownIds.contains(message.id) &&
+                            !completedEntryAnimationIds.contains(message.id)
                         val replyToMsg = message.replyToId?.let { messageMap[it] }
 
                         val replyToStatus = remember(message.replyToId, myStatuses, partnerStatuses) {
@@ -671,11 +721,11 @@ fun ChatScreen(
                                 .animateItem(
                                     fadeInSpec = null,
                                     placementSpec = tween(
-                                        durationMillis = 230,
+                                        durationMillis = 190,
                                         easing = FastOutSlowInEasing
                                     ),
                                     fadeOutSpec = tween(
-                                        durationMillis = 160,
+                                        durationMillis = 150,
                                         easing = FastOutSlowInEasing
                                     )
                                 )
@@ -708,7 +758,8 @@ fun ChatScreen(
                                 isSelectionMode = isSelectionMode,
                                 shouldAnimateEntry = shouldAnimateEntry,
                                 onEntryAnimationFinished = { finishedId ->
-                                    animatingMessageIds = animatingMessageIds - finishedId
+                                    initialKnownIds.add(finishedId)
+                                    completedEntryAnimationIds = completedEntryAnimationIds + finishedId
                                 },
                                 isFirstInSenderGroup = isFirstInSenderGroup,
                                 isLastInGroup = isLastInGroup,
