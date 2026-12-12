@@ -61,6 +61,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import com.personal.momo.R
 import com.personal.momo.UI_Screens.Chat.ChatMessage
 import com.personal.momo.UI_Screens.Chat.ChatRepository
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
@@ -185,11 +186,8 @@ object ChatNotificationManager {
             )
         } else null
 
-        val smallIconRes = appContext.applicationInfo.icon.takeIf { it != 0 }
-            ?: android.R.drawable.sym_action_chat
-
         val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(smallIconRes)
+            .setSmallIcon(R.drawable.ic_stat_momo)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
