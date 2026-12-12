@@ -24,12 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
@@ -41,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.Chat.EmojiText
-import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 
 private val DialerVideoIcon: ImageVector by lazy {
@@ -153,7 +148,7 @@ fun DialerCard(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Right: (VC Icon) | (Call Icon) in Primary Gradient
+            // Right: (VC Icon) | (Call Icon) in Theme White/Black
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -170,17 +165,8 @@ fun DialerCard(
                     Icon(
                         imageVector = DialerVideoIcon,
                         contentDescription = "Start Video Call",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = MomoPrimaryGradient,
-                                    blendMode = BlendMode.SrcIn
-                                )
-                            }
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
@@ -203,17 +189,8 @@ fun DialerCard(
                     Icon(
                         imageVector = DialerVoiceIcon,
                         contentDescription = "Start Voice Call",
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(21.dp)
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = MomoPrimaryGradient,
-                                    blendMode = BlendMode.SrcIn
-                                )
-                            }
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
