@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
@@ -331,7 +333,14 @@ internal fun QuotedReplySnippet(
 ) {
     val context = LocalContext.current
     val isReplyFromMe = replyMessage.senderId == myCode
-    val accentColor = if (isReplyFromMe) GlowingPinkAccent else AquaMintColor
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+
+    val accentColor = when {
+        isReplyFromMe && (isOutgoing || !isLightSurface) -> GlowingPinkAccent
+        isReplyFromMe -> MomoRedLight
+        !isOutgoing && isLightSurface -> Color(0xFF00897B)
+        else -> AquaMintColor
+    }
     val senderTitle = if (isReplyFromMe) "You" else partnerDisplayName
 
     val isMedia = replyMessage.mediaType > 0
@@ -367,13 +376,21 @@ internal fun QuotedReplySnippet(
 
     val containerBg = if (isOutgoing) {
         OutgoingDeepRoseBg
+    } else if (isLightSurface) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
     } else {
         Color.Black.copy(alpha = 0.28f)
     }
 
+    val previewTextColor = if (isOutgoing || !isLightSurface) {
+        Color.White.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f)
+    }
+
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(11.dp))
             .background(containerBg)
             .pointerInput(replyMessage.id) {
                 detectTapGestures(
@@ -395,13 +412,13 @@ internal fun QuotedReplySnippet(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 7.dp, end = if (isMedia) 4.dp else 8.dp, top = 4.dp, bottom = 4.dp)
+                .padding(start = 9.dp, end = if (isMedia) 6.dp else 10.dp, top = 6.dp, bottom = 6.dp)
                 .widthIn(min = 120.dp),
             verticalArrangement = Arrangement.Center
         ) {
             Text(
                 text = senderTitle,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = accentColor,
                 maxLines = 1,
@@ -410,15 +427,15 @@ internal fun QuotedReplySnippet(
                 )
             )
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(2.5.dp))
 
             Text(
                 text = previewText,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                color = Color.White.copy(alpha = 0.85f),
-                lineHeight = 16.sp,
+                color = previewTextColor,
+                lineHeight = 17.sp,
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 )
@@ -428,9 +445,9 @@ internal fun QuotedReplySnippet(
         if (isMedia) {
             Box(
                 modifier = Modifier
-                    .padding(end = 4.dp, top = 4.dp, bottom = 4.dp)
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .padding(end = 5.dp, top = 5.dp, bottom = 5.dp)
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(7.dp))
                     .background(Color.Black.copy(alpha = 0.35f)),
                 contentAlignment = Alignment.Center
             ) {
@@ -446,7 +463,7 @@ internal fun QuotedReplySnippet(
                 if (replyMessage.mediaType == 2) {
                     Box(
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(19.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.55f)),
                         contentAlignment = Alignment.Center
@@ -455,7 +472,7 @@ internal fun QuotedReplySnippet(
                             imageVector = QuotePlayIcon,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(11.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }
@@ -466,11 +483,11 @@ internal fun QuotedReplySnippet(
 
 @Composable
 internal fun BubbleStatusTicks(status: Int) {
-    val defaultTickColor = Color.White.copy(alpha = 0.80f)
+    val defaultTickColor = Color.White.copy(alpha = 0.82f)
     val readTickAquaMint = AquaMintColor
 
     Box(
-        modifier = Modifier.width(18.dp),
+        modifier = Modifier.width(19.dp),
         contentAlignment = Alignment.CenterEnd
     ) {
         when (status) {
@@ -479,7 +496,7 @@ internal fun BubbleStatusTicks(status: Int) {
                     imageVector = Icons.Outlined.Schedule,
                     contentDescription = "Pending",
                     tint = defaultTickColor,
-                    modifier = Modifier.size(13.5.dp)
+                    modifier = Modifier.size(14.5.dp)
                 )
             }
             1 -> {
@@ -487,48 +504,48 @@ internal fun BubbleStatusTicks(status: Int) {
                     imageVector = Icons.Default.Check,
                     contentDescription = "Sent",
                     tint = defaultTickColor,
-                    modifier = Modifier.size(13.5.dp)
+                    modifier = Modifier.size(14.5.dp)
                 )
             }
             2 -> {
                 Box(
-                    modifier = Modifier.width(17.dp),
+                    modifier = Modifier.width(18.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Delivered",
                         tint = defaultTickColor,
-                        modifier = Modifier.size(13.5.dp)
+                        modifier = Modifier.size(14.5.dp)
                     )
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
                         tint = defaultTickColor,
                         modifier = Modifier
-                            .padding(start = 4.dp)
-                            .size(13.5.dp)
+                            .padding(start = 4.5.dp)
+                            .size(14.5.dp)
                     )
                 }
             }
             3 -> {
                 Box(
-                    modifier = Modifier.width(17.dp),
+                    modifier = Modifier.width(18.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Read",
                         tint = readTickAquaMint,
-                        modifier = Modifier.size(13.5.dp)
+                        modifier = Modifier.size(14.5.dp)
                     )
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
                         tint = readTickAquaMint,
                         modifier = Modifier
-                            .padding(start = 4.dp)
-                            .size(13.5.dp)
+                            .padding(start = 4.5.dp)
+                            .size(14.5.dp)
                     )
                 }
             }
