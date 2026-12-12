@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
 import org.webrtc.PeerConnection
 import java.util.Locale
 
@@ -428,6 +431,8 @@ object CallManager {
         channelName: String = "momo_private_voice_room",
         callType: String = "audio"
     ) {
+        if (isCallActive || isIncomingCall) return
+
         appContext = context.applicationContext
         isLocalCaller = true
         isCallSignalSent = false
@@ -450,7 +455,8 @@ object CallManager {
 
         val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
         val targetId = if (myId == "kanu") "momo" else "kanu"
-        val partnerDisplayName = if (myId == "kanu") "Momo" else "Kanu"
+        val partnerDisplayName = PrefNameManager.getPartnerDisplayName(context)
+            .ifBlank { if (myId == "kanu") "Momo" else "Kanu" }
         activeCallerCode = if (myId == "kanu") 1 else 2
 
         AudioMan.start(context, defaultToSpeaker = (callType == "video"))
@@ -631,46 +637,76 @@ object CallManager {
 
     fun observeCallLogs(onLogsUpdated: (List<CallLogItem>) -> Unit) =
         FirestoreCallService.observeCallLogs(onLogsUpdated)
+
+    fun observeCallLogsWithLongest(
+        onLogsUpdated: (logs: List<CallLogItem>, longestCall: CallLogItem?) -> Unit
+    ) = FirestoreCallService.observeCallLogsWithLongest(onLogsUpdated)
 }
 
 @Composable
 fun CallScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+    val fallbackAvatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+    val partnerChatAvatar by PrefProfileManager.partnerAvatarUrlFlow.collectAsState()
+    val effectiveAvatarUrl = partnerChatAvatar.ifBlank { fallbackAvatarUrl }
+
     val callLogs = remember { mutableStateListOf<CallLogItem>() }
+    var longestCall by remember { mutableStateOf<CallLogItem?>(null) }
+
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
-    val partnerDisplayName = if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
+    val isMomo = currentUserId.equals("Momo", ignoreCase = true)
+    val dynamicPartnerName by PrefNameManager.partnerDisplayNameFlow.collectAsState()
+    val partnerDisplayName = dynamicPartnerName.ifBlank { if (isMomo) "Kanu" else "Momo" }
+
+    LaunchedEffect(Unit) {
+        PrefNameManager.init(context)
+        PrefProfileManager.init(context)
+    }
 
     BackHandler(enabled = !CallManager.isIncomingCall && (!CallManager.isCallActive || CallManager.isCallMinimized)) {
         onBack()
     }
 
     var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) pendingCallAction?.invoke()
+    val permissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val audioGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (audioGranted) {
+            pendingCallAction?.invoke()
+        }
         pendingCallAction = null
     }
 
-    fun executeWithMicPermission(action: () -> Unit) {
-        val hasPermission = ContextCompat.checkSelfPermission(
+    fun executeWithCallPermissions(requireCamera: Boolean, action: () -> Unit) {
+        val hasAudio = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (hasPermission) {
+        val hasCamera = !requireCamera || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasAudio && hasCamera) {
             action()
         } else {
             pendingCallAction = action
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            val permsToRequest = buildList {
+                if (!hasAudio) add(Manifest.permission.RECORD_AUDIO)
+                if (requireCamera && !hasCamera) add(Manifest.permission.CAMERA)
+            }.toTypedArray()
+            permissionsLauncher.launch(permsToRequest)
         }
     }
 
     DisposableEffect(Unit) {
-        val logsListener = CallManager.observeCallLogs { updatedList ->
+        val logsListener = CallManager.observeCallLogsWithLongest { updatedList, updatedLongest ->
             callLogs.clear()
             callLogs.addAll(updatedList)
+            longestCall = updatedLongest
         }
         onDispose {
             logsListener.remove()
@@ -680,10 +716,10 @@ fun CallScreen(onBack: () -> Unit) {
     when {
         CallManager.isIncomingCall -> {
             IncomingCallView(
-                avatarUrl = avatarUrl,
+                avatarUrl = effectiveAvatarUrl,
                 callerName = CallManager.incomingCallerName,
                 onAccept = {
-                    executeWithMicPermission {
+                    executeWithCallPermissions(requireCamera = false) {
                         CallManager.acceptIncomingCall(context)
                     }
                 },
@@ -705,17 +741,20 @@ fun CallScreen(onBack: () -> Unit) {
         }
         else -> {
             CallHubView(
-                avatarUrl = avatarUrl,
+                avatarUrl = effectiveAvatarUrl,
                 partnerName = partnerDisplayName,
                 currentUserId = currentUserId,
                 callLogs = callLogs,
-                onStartCall = {
-                    executeWithMicPermission {
-                        CallManager.startCall(context)
+                longestCall = longestCall,
+                onStartVideoCall = {
+                    executeWithCallPermissions(requireCamera = true) {
+                        CallManager.startCall(context, callType = "video")
                     }
                 },
-                onResetCall = {
-                    CallManager.resetAudioAndCallState(context)
+                onStartVoiceCall = {
+                    executeWithCallPermissions(requireCamera = false) {
+                        CallManager.startCall(context, callType = "audio")
+                    }
                 }
             )
         }
@@ -731,20 +770,21 @@ private fun CallHubView(
     partnerName: String,
     currentUserId: String,
     callLogs: List<CallLogItem>,
-    onStartCall: () -> Unit,
-    onResetCall: () -> Unit
+    longestCall: CallLogItem?,
+    onStartVideoCall: () -> Unit,
+    onStartVoiceCall: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 18.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(vertical = 14.dp),
+                .padding(top = 12.dp, bottom = 10.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Text(
@@ -756,19 +796,18 @@ private fun CallHubView(
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
         DialerCard(
             avatarUrl = avatarUrl,
             partnerName = partnerName,
-            onStartCall = onStartCall,
-            onResetCall = onResetCall
+            onStartVideoCall = onStartVideoCall,
+            onStartVoiceCall = onStartVoiceCall
         )
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         CallLogSection(
             callLogs = callLogs,
+            longestCall = longestCall,
             currentUserId = currentUserId,
             partnerName = partnerName,
             modifier = Modifier.weight(1f)
