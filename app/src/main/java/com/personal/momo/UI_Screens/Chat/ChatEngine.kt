@@ -53,7 +53,6 @@ object ChatEngine {
     @Volatile
     private var isChatScreenActive = false
 
-    // [COMPANION] Tracks whether connected Guest device currently has ChatScreen open
     @Volatile
     private var isCompanionGuestInChat = false
 
@@ -80,7 +79,6 @@ object ChatEngine {
 
     fun isChatScreenActive(): Boolean = isChatScreenActive || isCompanionGuestInChat
 
-    // [COMPANION] Guest RAM flow updaters
     fun applyGuestPartnerPresence(presence: PartnerPresence) {
         _partnerPresenceFlow.value = presence
     }
@@ -89,7 +87,6 @@ object ChatEngine {
         _mediaProgressFlow.value = progressMap
     }
 
-    // [COMPANION] Host presence sync when Guest opens or closes ChatScreen
     fun setPresenceFromCompanion(context: Context, guestInChat: Boolean) {
         if (CompanionSessionStore.isGuestMode) return
         val appContext = context.applicationContext
@@ -189,7 +186,6 @@ object ChatEngine {
     }
 
     fun startEngine(context: Context) {
-        // [COMPANION] Guest mode never connects to Firebase
         if (CompanionSessionStore.isGuestMode) return
 
         val appContext = context.applicationContext
@@ -419,6 +415,78 @@ object ChatEngine {
         engineScope.launch {
             ChatRepository.saveMessage(appContext, pendingMessage)
             pushToFirebaseQueue(appContext, pendingMessage, partnerCode)
+        }
+    }
+
+    fun sendStickerFile(
+        context: Context,
+        stickerFile: File,
+        replyToId: String? = null
+    ) {
+        if (!stickerFile.exists() || stickerFile.length() <= 0L) return
+        engineScope.launch {
+            val bytes = runCatching { stickerFile.readBytes() }.getOrNull() ?: return@launch
+            sendStickerBytes(context, bytes, replyToId)
+        }
+    }
+
+    fun sendStickerBytes(
+        context: Context,
+        stickerBytes: ByteArray,
+        replyToId: String? = null
+    ) {
+        if (stickerBytes.isEmpty()) return
+        if (CompanionSessionStore.isGuestMode) return
+
+        val appContext = context.applicationContext
+        appContextRef = appContext
+
+        val myCode = getMySenderCode(appContext)
+        val partnerCode = getPartnerSenderCode(appContext)
+        val messageId = UUID.randomUUID().toString()
+        val timestamp = System.currentTimeMillis()
+
+        engineScope.launch {
+            try {
+                val (stickerHash, localStickerFile) = MomoStorage.saveOrReuseStickerBytes(appContext, stickerBytes)
+                val relativeLocalPath = "Media/Stickers/${localStickerFile.name}"
+
+                val pendingMessage = ChatMessage(
+                    id = messageId,
+                    senderId = myCode,
+                    text = "",
+                    timestamp = timestamp,
+                    status = 0,
+                    replyToId = replyToId,
+                    mediaType = 3,
+                    fileId = stickerHash,
+                    localPath = relativeLocalPath,
+                    fileSize = localStickerFile.length()
+                )
+                ChatRepository.saveMessage(appContext, pendingMessage)
+
+                val encResult = MediaCrypto.encryptFile(appContext, localStickerFile)
+                val readyMessage = pendingMessage.copy(
+                    cryptoKey = encResult.base64Key,
+                    cryptoIv = encResult.base64Iv
+                )
+                ChatRepository.saveMessage(appContext, readyMessage)
+
+                val uploadResult = FirebaseMediaManager.uploadEncryptedMedia(
+                    encryptedFile = encResult.encryptedFile,
+                    fileId = stickerHash
+                )
+
+                if (encResult.encryptedFile.exists()) {
+                    encResult.encryptedFile.delete()
+                }
+
+                if (uploadResult.isSuccess) {
+                    pushToFirebaseQueue(appContext, readyMessage, partnerCode)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
         }
     }
 
@@ -745,6 +813,16 @@ object ChatEngine {
                 val activeNow = isChatScreenActive || isCompanionGuestInChat
                 val initialDeliveryStatus = if (activeNow) 3 else 2
 
+                // Deduplication check for incoming stickers (mType == 3)
+                var preResolvedStickerPath: String? = null
+                if (mType == 3 && !fId.isNullOrBlank()) {
+                    val existingSticker = File(MomoStorage.getStickersDir(context), "STK_${fId}.webp")
+                    if (existingSticker.exists() && existingSticker.length() > 0L) {
+                        runCatching { existingSticker.setLastModified(System.currentTimeMillis()) }
+                        preResolvedStickerPath = "Media/Stickers/${existingSticker.name}"
+                    }
+                }
+
                 val incomingMessage = ChatMessage(
                     id = messageId,
                     senderId = senderCode,
@@ -758,7 +836,7 @@ object ChatEngine {
                     fileId = fId,
                     cryptoKey = cKey,
                     cryptoIv = cIv,
-                    localPath = null,
+                    localPath = preResolvedStickerPath,
                     fileSize = fSize,
                     blurPreview = bPrev
                 )
@@ -770,6 +848,12 @@ object ChatEngine {
 
                     if (!activeNow) {
                         ChatNotificationManager.onIncomingMessage(context, myCode)
+                    }
+
+                    if (mType == 3 && preResolvedStickerPath == null && !fId.isNullOrBlank()) {
+                        downloadStickerInBackground(context, incomingMessage)
+                    } else if (mType == 3 && preResolvedStickerPath != null && !fId.isNullOrBlank()) {
+                        FirebaseMediaManager.deleteMediaFromFirebase(fId)
                     }
                 }
             }
@@ -783,6 +867,58 @@ object ChatEngine {
         inboxRef = ref
         inboxListener = listener
         ref.addChildEventListener(listener)
+    }
+
+    private suspend fun downloadStickerInBackground(context: Context, message: ChatMessage) {
+        val appContext = context.applicationContext
+        val fileId = message.fileId ?: return
+        val cryptoKey = message.cryptoKey ?: return
+        val cryptoIv = message.cryptoIv ?: return
+
+        val targetStickerFile = File(MomoStorage.getStickersDir(appContext), "STK_${fileId}.webp")
+        val relativeLocalPath = "Media/Stickers/${targetStickerFile.name}"
+
+        if (targetStickerFile.exists() && targetStickerFile.length() > 0L) {
+            ChatRepository.saveMessage(appContext, message.copy(localPath = relativeLocalPath))
+            FirebaseMediaManager.deleteMediaFromFirebase(fileId)
+            return
+        }
+
+        val cacheFolder = File(appContext.cacheDir, "media_cache").apply {
+            if (!exists()) mkdirs()
+        }
+        val tempEncFile = File(cacheFolder, "TEMP_STK_${fileId}.enc")
+
+        try {
+            val downloadResult = FirebaseMediaManager.downloadEncryptedMedia(
+                fileId = fileId,
+                targetFile = tempEncFile
+            )
+
+            if (downloadResult.isSuccess && tempEncFile.exists() && tempEncFile.length() > 0L) {
+                MediaCrypto.decryptFile(
+                    context = appContext,
+                    encryptedFile = tempEncFile,
+                    base64Key = cryptoKey,
+                    base64Iv = cryptoIv,
+                    destinationFile = targetStickerFile
+                )
+
+                if (targetStickerFile.exists() && targetStickerFile.length() > 0L) {
+                    ChatRepository.saveMessage(
+                        appContext,
+                        message.copy(localPath = relativeLocalPath)
+                    )
+                    FirebaseMediaManager.deleteMediaFromFirebase(fileId)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        } finally {
+            if (tempEncFile.exists()) {
+                tempEncFile.delete()
+            }
+        }
     }
 
     private fun listenForSyncActions(context: Context, myCode: Int) {
@@ -841,6 +977,13 @@ object ChatEngine {
         val fileId = message.fileId ?: return
         val cryptoKey = message.cryptoKey ?: return
         val cryptoIv = message.cryptoIv ?: return
+
+        if (message.mediaType == 3) {
+            engineScope.launch {
+                downloadStickerInBackground(appContext, message)
+            }
+            return
+        }
 
         if (_mediaProgressFlow.value.containsKey(message.id)) return
 
