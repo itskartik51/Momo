@@ -1,866 +1,1014 @@
-package com.personal.momo.UI_Screens.Call
+package com.personal.momo.UI_Screens.Chat
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.FlipCameraAndroid
-import androidx.compose.material.icons.filled.Headset
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import coil.compose.AsyncImage
+import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.personal.momo.Cache.CacheManager
-import com.personal.momo.UI_Screens.bounceClick
+import com.personal.momo.UI_Screens.Call.CallManager
+import com.personal.momo.UI_Screens.Chat.Preference.ChatWallpaperBackground
+import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayer
+import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayerUpdate
+import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefWallpaperManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+private val DatePillBackgroundColor = Color(0xFF1B1C24).copy(alpha = 0.90f)
 
 @Composable
-fun ActiveCallScreen(
-    onEndCall: () -> Unit,
-    onMinimizeCall: () -> Unit = { CallManager.minimizeCall() },
-    isSystemPipMode: Boolean = false
+fun ChatScreen(
+    onBack: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
-    val partnerDisplayName = if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
+    val fallbackAvatarUrl by CacheManager.avatarUrlFlow.collectAsState()
 
-    var secondsElapsed by remember { mutableIntStateOf(0) }
-    var isHoldActive by remember { mutableStateOf(false) }
+    val isMomo = currentUserId.equals("Momo", ignoreCase = true)
+    val myCode = if (isMomo) 2 else 1
 
-    // Confirmation Popups ("video" or "audio")
-    var confirmSwitchTarget by remember { mutableStateOf<String?>(null) }
+    val dynamicPartnerName by PrefNameManager.partnerDisplayNameFlow.collectAsState()
+    val partnerDisplayName = dynamicPartnerName.ifBlank { if (isMomo) "Kanu" else "Momo" }
 
-    // Auto-hide controls in Video Call mode
-    var areVideoControlsVisible by remember { mutableStateOf(true) }
-    var controlsTouchCounter by remember { mutableIntStateOf(0) }
+    val partnerChatAvatar by PrefProfileManager.partnerAvatarUrlFlow.collectAsState()
+    val effectiveAvatarUrl = partnerChatAvatar.ifBlank { fallbackAvatarUrl }
+    val myAvatarUrl by PrefProfileManager.myAvatarUrlFlow.collectAsState()
 
-    // Back press minimizes call into floating mini-window instead of cutting the call
-    BackHandler(enabled = !isSystemPipMode) {
-        if (confirmSwitchTarget != null) {
-            confirmSwitchTarget = null
-        } else {
-            onMinimizeCall()
-        }
+    val myStatuses by StatusEngine.myStatusesFlow.collectAsState()
+    val partnerStatuses by StatusEngine.partnerStatusesFlow.collectAsState()
+    val allActiveStatusIds = remember(myStatuses, partnerStatuses) {
+        (myStatuses + partnerStatuses).flatMap { st ->
+            val prefixed = if (st.id.startsWith("STATUS_")) st.id else "STATUS_${st.id}"
+            listOf(st.id, prefixed)
+        }.toSet()
     }
 
-    var pendingCameraAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            pendingCameraAction?.invoke()
+    val partnerPresence by ChatEngine.partnerPresenceFlow.collectAsState()
+    val messagesList by ChatRepository.messagesFlow.collectAsState()
+    val reversedMessages = remember(messagesList) { messagesList.asReversed() }
+    val messageMap = remember(messagesList) { messagesList.associateBy { it.id } }
+
+    // Direct Call / VC Permission Launcher for Top Header Icons
+    var pendingHeaderCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val callPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val audioGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (audioGranted) {
+            pendingHeaderCallAction?.invoke()
         }
-        pendingCameraAction = null
+        pendingHeaderCallAction = null
     }
 
-    fun executeWithCameraPermission(action: () -> Unit) {
-        val hasPerm = ContextCompat.checkSelfPermission(
+    fun launchHeaderCall(isVideo: Boolean) {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCamera = !isVideo || ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
-        if (hasPerm) {
-            action()
+
+        val startAction = {
+            ChatEngine.setTyping(context, false)
+            CallManager.startCall(
+                context = context,
+                callType = if (isVideo) "video" else "audio"
+            )
+        }
+
+        if (hasAudio && hasCamera) {
+            startAction()
         } else {
-            pendingCameraAction = action
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            pendingHeaderCallAction = startAction
+            val permsToRequest = buildList {
+                if (!hasAudio) add(Manifest.permission.RECORD_AUDIO)
+                if (isVideo && !hasCamera) add(Manifest.permission.CAMERA)
+            }.toTypedArray()
+            callPermissionsLauncher.launch(permsToRequest)
         }
     }
 
-    LaunchedEffect(CallManager.isPeerConnected, CallManager.connectedAtTimestamp) {
-        if (CallManager.isPeerConnected) {
-            val baseElapsed = if (CallManager.connectedAtTimestamp > 0L) {
-                ((System.currentTimeMillis() - CallManager.connectedAtTimestamp) / 1000L).toInt().coerceAtLeast(0)
+    // Track live newly sent/received message IDs so initial chat history loads without animation
+    var knownMessageIds by remember { mutableStateOf<Set<String>?>(null) }
+    var animatingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(messagesList) {
+        val currentIds = messagesList.map { it.id }.toSet()
+        val baseline = knownMessageIds
+        if (baseline == null) {
+            if (currentIds.isNotEmpty()) {
+                knownMessageIds = currentIds
             } else {
-                0
-            }
-            secondsElapsed = baseElapsed
-            while (true) {
-                delay(1000L)
-                secondsElapsed++
-            }
-        }
-    }
-
-    val isVideoMode = CallManager.isVideoMode
-    val incomingModeRequest = CallManager.incomingModeSwitchRequest
-
-    // Auto-hide controls after 3.5 seconds when in Video mode & no popup is open
-    LaunchedEffect(
-        isVideoMode,
-        areVideoControlsVisible,
-        controlsTouchCounter,
-        confirmSwitchTarget,
-        incomingModeRequest
-    ) {
-        if (isVideoMode && areVideoControlsVisible && confirmSwitchTarget == null && incomingModeRequest == null) {
-            delay(3500L)
-            areVideoControlsVisible = false
-        } else if (!isVideoMode) {
-            areVideoControlsVisible = true
-        }
-    }
-
-    val remoteVideoTrack = WebRtcEngine.remoteVideoTrackState
-    val localVideoTrack = WebRtcEngine.localVideoTrackState
-    val isFrontCamera = WebRtcEngine.isFrontCameraState
-    val isCameraEnabled = WebRtcEngine.isCameraEnabledState
-
-    // System Picture-in-Picture (handled cleanly by CallScreenVC.kt)
-    if (isSystemPipMode) {
-        SystemPipVideoView(
-            isVideoMode = isVideoMode,
-            remoteVideoTrack = remoteVideoTrack,
-            avatarUrl = avatarUrl,
-            partnerDisplayName = partnerDisplayName
-        )
-        return
-    }
-
-    val latency = CallManager.latencyMs
-    val dotColor by animateColorAsState(
-        targetValue = when {
-            latency <= 180 -> Color(0xFF4CAF50)
-            latency <= 350 -> Color(0xFFFFC107)
-            else -> Color(0xFFF44336)
-        },
-        animationSpec = tween(300),
-        label = "LatencyColor"
-    )
-
-    // Subtle ambient pulse for Voice Mode avatar
-    val pulseTransition = rememberInfiniteTransition(label = "AvatarPulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = if (CallManager.isPeerConnected) 1.05f else 1.14f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "PulseScale"
-    )
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 0.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "PulseAlpha"
-    )
-
-    val activeCircleBg = Color.White
-    val activeCircleTint = Color(0xFF1E1F22)
-    val inactiveCircleBg = Color(0xFF2C2D32)
-    val inactiveCircleTint = Color.White
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF121214))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (isVideoMode) {
-                    areVideoControlsVisible = !areVideoControlsVisible
-                    controlsTouchCounter++
+                delay(250L)
+                if (knownMessageIds == null) {
+                    knownMessageIds = emptySet()
                 }
             }
-    ) {
-        val density = LocalDensity.current
-        val screenWidthPx = with(density) { maxWidth.toPx() }
-        val screenHeightPx = with(density) { maxHeight.toPx() }
-
-        // 1. Primary Stage: Dedicated VC View (CallScreenVC.kt) OR Voice Call Avatar Stage
-        if (isVideoMode) {
-            VideoCallStage(
-                remoteVideoTrack = remoteVideoTrack,
-                localVideoTrack = localVideoTrack,
-                isFrontCamera = isFrontCamera,
-                isCameraEnabled = isCameraEnabled,
-                areVideoControlsVisible = areVideoControlsVisible,
-                avatarUrl = avatarUrl,
-                partnerDisplayName = partnerDisplayName,
-                screenWidthPx = screenWidthPx,
-                screenHeightPx = screenHeightPx
-            )
         } else {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Top,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 104.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(
-                        modifier = Modifier
-                            .size(124.dp)
-                            .graphicsLayer {
-                                scaleX = pulseScale
-                                scaleY = pulseScale
-                                alpha = pulseAlpha
-                            }
-                            .clip(CircleShape)
-                            .background(Color(0xFF50FF8A))
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .size(116.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF242529))
-                            .border(2.dp, Color(0xFF383A40), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = avatarUrl,
-                                contentDescription = "Avatar",
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(CircleShape),
-                                contentScale = ContentScale.Crop
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                Text(
-                    text = partnerDisplayName,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = when {
-                        isHoldActive -> "Call on Hold"
-                        CallManager.isPeerConnected -> formatCallDuration(secondsElapsed)
-                        CallManager.isConnecting -> CallManager.connectionStage.ifBlank { "Connecting..." }
-                        else -> "Ringing..."
-                    },
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isHoldActive) Color(0xFFFF9800) else Color(0xFF9E9E9E)
-                )
-            }
-        }
-
-        // 2. Top Bar (Minimize Button + Caller Info in Video Mode + Latency & Audio Pill)
-        AnimatedVisibility(
-            visible = !isVideoMode || areVideoControlsVisible,
-            enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
-            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { -it / 2 },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 42.dp, start = 16.dp, end = 16.dp)
-            ) {
-                // Minimize to Floating PiP Button
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF242529).copy(alpha = 0.88f))
-                        .bounceClick(scaleDown = 0.90f) {
-                            onMinimizeCall()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Minimize Call",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                // In Video Mode, show Partner Name + Live Timer in Top Center
-                if (isVideoMode) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = partnerDisplayName,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = if (CallManager.isPeerConnected) {
-                                formatCallDuration(secondsElapsed)
-                            } else {
-                                "Connecting..."
-                            },
-                            fontSize = 12.sp,
-                            color = Color(0xFFD0D3D8)
-                        )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-
-                // Right Capsules: Audio Route Toggle (in Video Mode) + Latency Pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isVideoMode) {
-                        val audioIcon = when {
-                            AudioMan.isWiredConnected -> Icons.Default.Headset
-                            AudioMan.isBluetoothConnected -> Icons.Default.Bluetooth
-                            else -> Icons.Default.VolumeUp
-                        }
-                        val isAudioHighlighted = AudioMan.isSpeakerOn || AudioMan.isWiredConnected || AudioMan.isBluetoothConnected
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isAudioHighlighted) Color.White else Color(0xFF242529).copy(alpha = 0.88f)
-                                )
-                                .bounceClick(scaleDown = 0.90f) {
-                                    controlsTouchCounter++
-                                    AudioMan.toggleSpeaker(context)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = audioIcon,
-                                contentDescription = "Audio Output",
-                                tint = if (isAudioHighlighted) Color(0xFF1E1F22) else Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50.dp))
-                            .background(Color(0xFF242529).copy(alpha = 0.88f))
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                        Text(
-                            text = "${if (latency > 0) latency else 120} ms",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFB0B3B8)
-                        )
-                    }
+            val addedIds = currentIds - baseline
+            knownMessageIds = currentIds
+            if (addedIds.isNotEmpty() && addedIds.size <= 3) {
+                val newestThreeIds = messagesList.takeLast(3).map { it.id }.toSet()
+                val liveBottomAdded = addedIds.intersect(newestThreeIds)
+                if (liveBottomAdded.isNotEmpty()) {
+                    animatingMessageIds = animatingMessageIds + liveBottomAdded
                 }
             }
-        }
-
-        // 3. Status Banner (Waiting for partner approval or Declined notice)
-        val statusNotice = when {
-            CallManager.isWaitingForModeSwitch -> "Requesting video call..."
-            !CallManager.modeSwitchFeedbackMessage.isNullOrBlank() -> CallManager.modeSwitchFeedbackMessage
-            else -> null
-        }
-        if (statusNotice != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(50.dp))
-                    .background(Color(0xFF242529).copy(alpha = 0.94f))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = statusNotice,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-            }
-        }
-
-        // 4. Bottom Control Deck (4-Button Symmetric Row + Red End Call Pill)
-        AnimatedVisibility(
-            visible = !isVideoMode || areVideoControlsVisible,
-            enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
-            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 2 },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-        ) {
-            Surface(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp, vertical = 24.dp)
-                    .fillMaxWidth(),
-                shape = RoundedCornerShape(32.dp),
-                color = Color(0xFF1E1F22).copy(alpha = if (isVideoMode) 0.92f else 1f),
-                tonalElevation = 6.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(animationSpec = tween(260))
-                        .padding(horizontal = 12.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!isVideoMode) {
-                            // VOICE CALL: 4 Buttons -> Mute | Hold | Speaker | Video
-                            val isMicActive = CallManager.isMuted
-                            CallDeckActionButton(
-                                icon = if (isMicActive) Icons.Default.MicOff else Icons.Default.Mic,
-                                label = if (isMicActive) "Unmute" else "Mute",
-                                isActive = isMicActive,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = { CallManager.toggleMute(context) }
-                            )
-
-                            CallDeckActionButton(
-                                icon = Icons.Default.Pause,
-                                label = "Hold",
-                                isActive = isHoldActive,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = { isHoldActive = !isHoldActive }
-                            )
-
-                            when {
-                                AudioMan.isWiredConnected -> {
-                                    CallDeckActionButton(
-                                        icon = Icons.Default.Headset,
-                                        label = "Headset",
-                                        isActive = false,
-                                        activeBg = activeCircleBg,
-                                        activeTint = activeCircleTint,
-                                        inactiveBg = inactiveCircleBg,
-                                        inactiveTint = inactiveCircleTint,
-                                        onClick = {}
-                                    )
-                                }
-                                AudioMan.isBluetoothConnected -> {
-                                    CallDeckActionButton(
-                                        icon = Icons.Default.Bluetooth,
-                                        label = "Bluetooth",
-                                        isActive = false,
-                                        activeBg = activeCircleBg,
-                                        activeTint = activeCircleTint,
-                                        inactiveBg = inactiveCircleBg,
-                                        inactiveTint = inactiveCircleTint,
-                                        onClick = {}
-                                    )
-                                }
-                                else -> {
-                                    val isSpeakerActive = AudioMan.isSpeakerOn
-                                    CallDeckActionButton(
-                                        icon = Icons.Default.VolumeUp,
-                                        label = "Speaker",
-                                        isActive = isSpeakerActive,
-                                        activeBg = activeCircleBg,
-                                        activeTint = activeCircleTint,
-                                        inactiveBg = inactiveCircleBg,
-                                        inactiveTint = inactiveCircleTint,
-                                        onClick = { AudioMan.toggleSpeaker(context) }
-                                    )
-                                }
-                            }
-
-                            // 4th Option: Switch to Video Call Popup Trigger
-                            CallDeckActionButton(
-                                icon = Icons.Default.Videocam,
-                                label = "Video",
-                                isActive = CallManager.isWaitingForModeSwitch,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    confirmSwitchTarget = "video"
-                                }
-                            )
-                        } else {
-                            // VIDEO CALL: 4 Buttons -> Flip | Cam Off | Mute | Voice
-                            CallDeckActionButton(
-                                icon = Icons.Default.FlipCameraAndroid,
-                                label = "Flip",
-                                isActive = false,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    WebRtcEngine.flipCamera()
-                                }
-                            )
-
-                            CallDeckActionButton(
-                                icon = if (isCameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                label = if (isCameraEnabled) "Cam Off" else "Cam On",
-                                isActive = !isCameraEnabled,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    WebRtcEngine.setCameraEnabled(!isCameraEnabled)
-                                }
-                            )
-
-                            val isMicActive = CallManager.isMuted
-                            CallDeckActionButton(
-                                icon = if (isMicActive) Icons.Default.MicOff else Icons.Default.Mic,
-                                label = if (isMicActive) "Unmute" else "Mute",
-                                isActive = isMicActive,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    CallManager.toggleMute(context)
-                                }
-                            )
-
-                            // 4th Option: Switch Back to Audio Call Popup Trigger
-                            CallDeckActionButton(
-                                icon = Icons.Default.Call,
-                                label = "Voice",
-                                isActive = false,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    confirmSwitchTarget = "audio"
-                                }
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    // Centered Red Pill End Call Button
-                    Box(
-                        modifier = Modifier
-                            .width(148.dp)
-                            .height(52.dp)
-                            .clip(RoundedCornerShape(50.dp))
-                            .background(Color(0xFFE53935))
-                            .bounceClick(scaleDown = 0.92f) {
-                                onEndCall()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CallEnd,
-                            contentDescription = "End Call",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5. Local Confirmation Popup ("Switch to video call?" / "Switch to voice call?")
-        if (confirmSwitchTarget != null) {
-            val target = confirmSwitchTarget!!
-            val isSwitchingToVideo = target == "video"
-            CallModeConfirmationOverlay(
-                title = if (isSwitchingToVideo) "Switch to video call?" else "Switch to voice call?",
-                subtitle = if (isSwitchingToVideo) {
-                    "$partnerDisplayName will receive a request to turn on video."
-                } else {
-                    "Your camera will turn off and call will continue in audio mode."
-                },
-                positiveLabel = "Switch",
-                positiveColor = if (isSwitchingToVideo) Color(0xFF50FF8A) else Color.White,
-                positiveTextColor = Color(0xFF121214),
-                onDismiss = { confirmSwitchTarget = null },
-                onConfirm = {
-                    confirmSwitchTarget = null
-                    if (isSwitchingToVideo) {
-                        executeWithCameraPermission {
-                            CallManager.requestSwitchToVideo(context)
-                        }
-                    } else {
-                        CallManager.switchToVoiceCall(context)
-                    }
-                }
-            )
-        }
-
-        // 6. Incoming Partner Video Switch Request Popup
-        if (incomingModeRequest == "video") {
-            CallModeConfirmationOverlay(
-                title = "$partnerDisplayName wants to switch to video call",
-                subtitle = "Accept to turn on your camera and switch to video.",
-                positiveLabel = "Accept",
-                negativeLabel = "Decline",
-                positiveColor = Color(0xFF50FF8A),
-                positiveTextColor = Color(0xFF121214),
-                onDismiss = {
-                    CallManager.declineIncomingVideoSwitch()
-                },
-                onConfirm = {
-                    executeWithCameraPermission {
-                        CallManager.acceptIncomingVideoSwitch(context)
-                    }
-                }
-            )
         }
     }
-}
 
-@Composable
-private fun CallDeckActionButton(
-    icon: ImageVector,
-    label: String,
-    isActive: Boolean,
-    activeBg: Color,
-    activeTint: Color,
-    inactiveBg: Color,
-    inactiveTint: Color,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(if (isActive) activeBg else inactiveBg)
-                .bounceClick(scaleDown = 0.88f) {
-                    onClick()
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (isActive) activeTint else inactiveTint,
-                modifier = Modifier.size(25.dp)
-            )
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    var inputTextFieldValue by remember { mutableStateOf(TextFieldValue("")) }
+    var replyingToMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    var isEmojiPickerOpen by rememberSaveable { mutableStateOf(false) }
+    var isSwitchingToEmoji by remember { mutableStateOf(false) }
+    var reactingMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewingReactionsMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var highlightTimerJob by remember { mutableStateOf<Job?>(null) }
+
+    var selectedMessageIds by remember { mutableStateOf(setOf<String>()) }
+    val isSelectionMode = selectedMessageIds.isNotEmpty()
+
+    val selectedMessages = remember(selectedMessageIds, messagesList) {
+        messagesList.filter { it.id in selectedMessageIds }
+    }
+    val canEdit = remember(selectedMessages, myCode) {
+        selectedMessages.size == 1 && selectedMessages.first().senderId == myCode
+    }
+    val canUnsend = remember(selectedMessages, myCode) {
+        selectedMessages.isNotEmpty() && selectedMessages.all { it.senderId == myCode }
+    }
+
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var showFullScreenAvatar by remember { mutableStateOf(false) }
+    var viewingSingleStatus by remember { mutableStateOf<StatusItem?>(null) }
+
+    var tempCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    val navBarsBottom = WindowInsets.navigationBars.getBottom(density)
+    val imeBottomDp = with(density) { imeBottom.toDp() }
+    val bottomInsetDp = with(density) { maxOf(imeBottom, navBarsBottom).toDp() }
+
+    DisposableEffect(view) {
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            val rect = Rect()
+            view.getWindowVisibleDisplayFrame(rect)
+            val screenHeight = view.rootView.height
+            val keypadHeight = screenHeight - rect.bottom
+            if (keypadHeight > screenHeight * 0.15) {
+                val keyboardDp = keypadHeight / density.density
+                KeyboardHeightHelper.saveKeyboardHeight(context, keyboardDp)
+                if (!isSwitchingToEmoji && isEmojiPickerOpen) {
+                    isEmojiPickerOpen = false
+                }
+            } else {
+                isSwitchingToEmoji = false
+            }
         }
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            color = Color(0xFFB0B3B8),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+        view.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        onDispose {
+            view.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+        }
+    }
+
+    LaunchedEffect(imeBottomDp) {
+        if (imeBottomDp > 120.dp) {
+            KeyboardHeightHelper.saveKeyboardHeight(context, imeBottomDp.value)
+            if (!isSwitchingToEmoji && isEmojiPickerOpen) {
+                isEmojiPickerOpen = false
+            }
+        } else if (imeBottomDp <= 20.dp) {
+            isSwitchingToEmoji = false
+        }
+    }
+
+    val stickyTopDateLabel by remember(reversedMessages, density) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val visibleItems = layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty() || reversedMessages.isEmpty()) {
+                null
+            } else {
+                val viewportTop = layoutInfo.viewportEndOffset
+                val topZonePx = with(density) { 52.dp.roundToPx() }
+                val pillHeightPx = with(density) { 38.dp.roundToPx() }
+
+                val reachesTopOfScreen = visibleItems.any { it.offset + it.size >= viewportTop - topZonePx }
+                if (!reachesTopOfScreen) {
+                    null
+                } else {
+                    val hasInlinePillAtTop = visibleItems.any { itemInfo ->
+                        val msgIdx = itemInfo.index - 1
+                        val msg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx) else null
+                        val olderMsg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx + 1) else null
+                        val isFirstOfDay = msg != null && (olderMsg == null || !isSameDay(msg.timestamp, olderMsg.timestamp))
+                        if (isFirstOfDay) {
+                            val itemTopEdge = itemInfo.offset + itemInfo.size
+                            itemTopEdge in (viewportTop - topZonePx)..(viewportTop + pillHeightPx)
+                        } else {
+                            false
+                        }
+                    }
+
+                    if (hasInlinePillAtTop) {
+                        null
+                    } else {
+                        val topItem = visibleItems
+                            .filter { it.index > 0 && it.offset < viewportTop }
+                            .maxByOrNull { it.index }
+                            ?: visibleItems.filter { it.index > 0 }.maxByOrNull { it.index }
+
+                        val topMsg = topItem?.let { reversedMessages.getOrNull(it.index - 1) }
+                        topMsg?.let { formatChatDateHeader(it.timestamp) }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        PrefNameManager.init(context)
+        PrefProfileManager.init(context)
+        PrefWallpaperManager.init(context)
+        StatusEngine.startListening(context)
+    }
+
+    LaunchedEffect(allActiveStatusIds) {
+        if (allActiveStatusIds.isNotEmpty()) {
+            ChatRepository.purgeExpiredStatusQuotes(context, allActiveStatusIds)
+        } else {
+            delay(2000L)
+            val latestStatuses = StatusEngine.myStatusesFlow.value + StatusEngine.partnerStatusesFlow.value
+            if (latestStatuses.isEmpty()) {
+                ChatRepository.purgeExpiredStatusQuotes(context, emptySet())
+            }
+        }
+    }
+
+    LaunchedEffect(inputTextFieldValue.text) {
+        if (inputTextFieldValue.text.trim().isNotEmpty() && editingMessage == null) {
+            ChatEngine.setTyping(context, true)
+            delay(2500L)
+            ChatEngine.setTyping(context, false)
+        } else {
+            ChatEngine.setTyping(context, false)
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        if (success) {
+            val photoUri = tempCameraUriString?.let { Uri.parse(it) }
+            if (photoUri != null) {
+                val caption = inputTextFieldValue.text.trim()
+                ChatEngine.setTyping(context, false)
+                ChatEngine.sendMediaMessage(
+                    context = context,
+                    mediaUri = photoUri,
+                    mediaType = 1,
+                    caption = caption,
+                    replyToId = replyingToMessage?.id,
+                    replyToText = replyingToMessage?.text,
+                    replyToSenderId = replyingToMessage?.senderId
+                )
+                inputTextFieldValue = TextFieldValue("")
+                replyingToMessage = null
+                editingMessage = null
+                coroutineScope.launch {
+                    if (reversedMessages.isNotEmpty()) {
+                        listState.animateScrollToItem(0)
+                    }
+                }
+            }
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val mimeType = context.contentResolver.getType(uri) ?: ""
+            val isVideo = mimeType.startsWith("video", ignoreCase = true)
+            val mediaType = if (isVideo) 2 else 1
+            val caption = inputTextFieldValue.text.trim()
+
+            ChatEngine.setTyping(context, false)
+            ChatEngine.sendMediaMessage(
+                context = context,
+                mediaUri = uri,
+                mediaType = mediaType,
+                caption = caption,
+                replyToId = replyingToMessage?.id,
+                replyToText = replyingToMessage?.text,
+                replyToSenderId = replyingToMessage?.senderId
+            )
+            inputTextFieldValue = TextFieldValue("")
+            replyingToMessage = null
+            editingMessage = null
+            coroutineScope.launch {
+                if (reversedMessages.isNotEmpty()) {
+                    listState.animateScrollToItem(0)
+                }
+            }
+        }
+    }
+
+    val bgColor = MaterialTheme.colorScheme.background
+    val headerSurfaceColor = MaterialTheme.colorScheme.surface
+    val isLightHeader = headerSurfaceColor.luminance() > 0.5f
+
+    SideEffect {
+        val window = (context as? Activity)?.window
+        if (window != null) {
+            val colorInt = bgColor.toArgb()
+            window.setBackgroundDrawable(ColorDrawable(colorInt))
+            window.decorView.setBackgroundColor(colorInt)
+            @Suppress("DEPRECATION")
+            window.statusBarColor = headerSurfaceColor.toArgb()
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = isLightHeader
+        }
+    }
+
+    DisposableEffect(context, view) {
+        val window = (context as? Activity)?.window
+        @Suppress("DEPRECATION")
+        val previousStatusBarColor = window?.statusBarColor
+        val previousLightStatusBars = window?.let {
+            WindowCompat.getInsetsController(it, view).isAppearanceLightStatusBars
+        }
+
+        onDispose {
+            if (window != null) {
+                if (previousStatusBarColor != null) {
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = previousStatusBarColor
+                }
+                if (previousLightStatusBars != null) {
+                    WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = previousLightStatusBars
+                }
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            ChatEngine.setChatScreenActive(context, true)
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    ChatEngine.setChatScreenActive(context, true)
+                }
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY -> {
+                    ChatEngine.setTyping(context, false)
+                    ChatEngine.setChatScreenActive(context, false)
+                }
+                else -> {}
+            }
+        }
+
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            ChatEngine.setTyping(context, false)
+            ChatEngine.setChatScreenActive(context, false)
+        }
+    }
+
+    BackHandler {
+        when {
+            viewingReactionsMessage != null -> {
+                viewingReactionsMessage = null
+            }
+            reactingMessageId != null -> {
+                reactingMessageId = null
+            }
+            isEmojiPickerOpen -> {
+                isEmojiPickerOpen = false
+            }
+            viewingSingleStatus != null -> {
+                viewingSingleStatus = null
+            }
+            showFullScreenAvatar -> {
+                showFullScreenAvatar = false
+            }
+            showDeleteDialog -> {
+                showDeleteDialog = false
+            }
+            isSelectionMode -> {
+                selectedMessageIds = emptySet()
+            }
+            editingMessage != null -> {
+                editingMessage = null
+                inputTextFieldValue = TextFieldValue("")
+            }
+            replyingToMessage != null -> {
+                replyingToMessage = null
+            }
+            else -> {
+                ChatEngine.setTyping(context, false)
+                ChatEngine.setChatScreenActive(context, false)
+                onBack()
+            }
+        }
+    }
+
+    LaunchedEffect(messagesList.size) {
+        if (messagesList.isNotEmpty() && !isSelectionMode) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(partnerPresence.isTyping) {
+        if (partnerPresence.isTyping && !isSelectionMode && listState.firstVisibleItemIndex <= 1) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    if (showDeleteDialog) {
+        DeleteMessagesDialog(
+            selectedCount = selectedMessageIds.size,
+            canUnsend = canUnsend,
+            onDismiss = {
+                showDeleteDialog = false
+            },
+            onDeleteForMe = {
+                val targets = selectedMessageIds
+                selectedMessageIds = emptySet()
+                showDeleteDialog = false
+                coroutineScope.launch {
+                    ChatRepository.deleteMessages(context, targets)
+                }
+            },
+            onUnsend = {
+                val targets = selectedMessageIds
+                selectedMessageIds = emptySet()
+                showDeleteDialog = false
+                ChatEngine.unsendMessages(context, targets)
+            }
         )
     }
-}
 
-@Composable
-private fun CallModeConfirmationOverlay(
-    title: String,
-    subtitle: String,
-    positiveLabel: String,
-    negativeLabel: String = "Cancel",
-    positiveColor: Color,
-    positiveTextColor: Color,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit
-) {
+    if (showFullScreenAvatar && !effectiveAvatarUrl.isNullOrBlank()) {
+        PrefPlayer(
+            mediaPath = effectiveAvatarUrl,
+            isVideo = false,
+            onDismiss = { showFullScreenAvatar = false }
+        )
+    }
+
+    if (viewingSingleStatus != null) {
+        val st = viewingSingleStatus!!
+        val isOwn = st.senderId == myCode
+        PrefPlayerUpdate(
+            statuses = listOf(st),
+            displayName = if (isOwn) "You" else partnerDisplayName,
+            avatarUrl = if (isOwn) myAvatarUrl else effectiveAvatarUrl,
+            isOwnStatus = isOwn,
+            onReplySend = if (!isOwn) {
+                { statusItem, replyText ->
+                    val taggedStatusId = if (statusItem.id.startsWith("STATUS_")) statusItem.id else "STATUS_${statusItem.id}"
+                    ChatEngine.sendMessage(
+                        context = context,
+                        text = replyText,
+                        replyToId = taggedStatusId,
+                        replyToText = statusItem.caption.ifBlank { if (statusItem.mediaType == 2) "Video" else "Photo" },
+                        replyToSenderId = statusItem.senderId
+                    )
+                }
+            } else null,
+            onDismiss = { viewingSingleStatus = null }
+        )
+    }
+
+    if (viewingReactionsMessage != null) {
+        ReactionDetailsBottomSheet(
+            message = viewingReactionsMessage!!,
+            myCode = myCode,
+            partnerDisplayName = partnerDisplayName,
+            myAvatarUrl = myAvatarUrl,
+            partnerAvatarUrl = effectiveAvatarUrl,
+            onRemoveMyReaction = {
+                ChatEngine.setReaction(context, viewingReactionsMessage!!.id, "")
+            },
+            onDismiss = { viewingReactionsMessage = null }
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() },
-        contentAlignment = Alignment.Center
+            .background(bgColor)
     ) {
-        Surface(
-            modifier = Modifier
-                .padding(horizontal = 28.dp)
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {},
-            shape = RoundedCornerShape(26.dp),
-            color = Color(0xFF1E1F22),
-            tonalElevation = 10.dp
+        ChatWallpaperBackground(
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Column(
+            modifier = Modifier.fillMaxSize()
         ) {
-            Column(
+            if (isSelectionMode) {
+                SelectionTopHeader(
+                    selectedCount = selectedMessageIds.size,
+                    canEdit = canEdit,
+                    onClearSelection = { selectedMessageIds = emptySet() },
+                    onCopy = {
+                        ChatTool.copyMessagesToClipboard(context, messagesList, selectedMessageIds)
+                        selectedMessageIds = emptySet()
+                    },
+                    onEdit = {
+                        val target = selectedMessages.firstOrNull()
+                        if (target != null) {
+                            replyingToMessage = null
+                            editingMessage = target
+                            inputTextFieldValue = TextFieldValue(
+                                text = target.text,
+                                selection = TextRange(target.text.length)
+                            )
+                            selectedMessageIds = emptySet()
+                        }
+                    },
+                    onDelete = {
+                        showDeleteDialog = true
+                    }
+                )
+            } else {
+                ChatTopHeader(
+                    partnerName = partnerDisplayName,
+                    avatarUrl = effectiveAvatarUrl,
+                    inChat = partnerPresence.inChat,
+                    lastSeen = partnerPresence.lastSeen,
+                    isTyping = partnerPresence.isTyping,
+                    onAvatarClick = {
+                        if (!effectiveAvatarUrl.isNullOrBlank()) {
+                            showFullScreenAvatar = true
+                        }
+                    },
+                    onBack = {
+                        ChatEngine.setTyping(context, false)
+                        ChatEngine.setChatScreenActive(context, false)
+                        onBack()
+                    },
+                    onVideoCallClick = {
+                        launchHeaderCall(isVideo = true)
+                    },
+                    onVoiceCallClick = {
+                        launchHeaderCall(isVideo = false)
+                    }
+                )
+            }
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .weight(1f)
+                    .clipToBounds()
             ) {
-                Box(
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF2C2D32)),
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (reactingMessageId != null) {
+                                reactingMessageId = null
+                            }
+                            if (isEmojiPickerOpen) {
+                                isEmojiPickerOpen = false
+                            }
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        },
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.Bottom
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = title,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = subtitle,
-                    fontSize = 13.sp,
-                    color = Color(0xFFB0B3B8),
-                    textAlign = TextAlign.Center,
-                    lineHeight = 18.sp
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(50.dp))
-                            .background(Color(0xFF2C2D32))
-                            .bounceClick(scaleDown = 0.93f) {
-                                onDismiss()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = negativeLabel,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                    item(key = "partner_typing_indicator") {
+                        TypingIndicatorBubbleRow(
+                            isVisible = partnerPresence.isTyping
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(50.dp))
-                            .background(positiveColor)
-                            .bounceClick(scaleDown = 0.93f) {
-                                onConfirm()
+                    itemsIndexed(reversedMessages, key = { _, message -> message.id }) { index, message ->
+                        val isOutgoing = message.senderId == myCode
+                        val isSelected = selectedMessageIds.contains(message.id)
+                        val isHighlighted = message.id == highlightedMessageId
+                        val shouldAnimateEntry = animatingMessageIds.contains(message.id)
+                        val replyToMsg = message.replyToId?.let { messageMap[it] }
+
+                        val replyToStatus = remember(message.replyToId, myStatuses, partnerStatuses) {
+                            val rid = message.replyToId
+                            if (!rid.isNullOrBlank()) {
+                                val rawId = rid.removePrefix("STATUS_")
+                                partnerStatuses.find { it.id == rid || it.id == rawId }
+                                    ?: myStatuses.find { it.id == rid || it.id == rawId }
+                            } else null
+                        }
+
+                        val isStatusActive = replyToStatus != null
+
+                        val prevChronologicalMsg = reversedMessages.getOrNull(index + 1)
+                        val isFirstInDay = prevChronologicalMsg == null || !isSameDay(message.timestamp, prevChronologicalMsg.timestamp)
+                        val isFirstInSenderGroup = isFirstInDay || prevChronologicalMsg?.senderId != message.senderId
+
+                        val nextChronologicalMsg = reversedMessages.getOrNull(index - 1)
+                        val isDayChangedToNext = nextChronologicalMsg == null || !isSameDay(message.timestamp, nextChronologicalMsg.timestamp)
+                        val isNextSameSender = !isDayChangedToNext && nextChronologicalMsg?.senderId == message.senderId
+                        val isNextSameGroup = isNextSameSender && (nextChronologicalMsg?.let { isSameMinute(message.timestamp, it.timestamp) } ?: false)
+                        val isLastInGroup = !isNextSameGroup
+                        val isLastInSenderGroup = !isNextSameSender
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    placementSpec = tween(
+                                        durationMillis = 230,
+                                        easing = FastOutSlowInEasing
+                                    ),
+                                    fadeOutSpec = tween(
+                                        durationMillis = 160,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                )
+                        ) {
+                            if (isFirstInDay) {
+                                val dateHeaderText = remember(message.timestamp) {
+                                    formatChatDateHeader(message.timestamp)
+                                }
+                                if (dateHeaderText.isNotEmpty()) {
+                                    DateSeparatorPill(
+                                        text = dateHeaderText,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                top = if (index == reversedMessages.lastIndex) 4.dp else 12.dp,
+                                                bottom = 10.dp
+                                            )
+                                    )
+                                }
+                            }
+
+                            MessageBubbleRow(
+                                message = message,
+                                replyToMessage = replyToMsg,
+                                replyToStatus = replyToStatus,
+                                isStatusActive = isStatusActive,
+                                isOutgoing = isOutgoing,
+                                isSelected = isSelected,
+                                isHighlighted = isHighlighted,
+                                isSelectionMode = isSelectionMode,
+                                shouldAnimateEntry = shouldAnimateEntry,
+                                onEntryAnimationFinished = { finishedId ->
+                                    animatingMessageIds = animatingMessageIds - finishedId
+                                },
+                                isFirstInSenderGroup = isFirstInSenderGroup,
+                                isLastInGroup = isLastInGroup,
+                                isLastInSenderGroup = isLastInSenderGroup,
+                                myCode = myCode,
+                                partnerDisplayName = partnerDisplayName,
+                                onToggleSelect = { id ->
+                                    selectedMessageIds = if (selectedMessageIds.contains(id)) {
+                                        selectedMessageIds - id
+                                    } else {
+                                        selectedMessageIds + id
+                                    }
+                                },
+                                onSwipeToReply = { targetMsg ->
+                                    editingMessage = null
+                                    replyingToMessage = targetMsg
+                                },
+                                onReplyClick = { targetReplyId ->
+                                    val rawTargetId = targetReplyId.removePrefix("STATUS_")
+                                    val foundStatus = partnerStatuses.find { it.id == targetReplyId || it.id == rawTargetId }
+                                        ?: myStatuses.find { it.id == targetReplyId || it.id == rawTargetId }
+
+                                    if (foundStatus != null) {
+                                        viewingSingleStatus = foundStatus
+                                    } else if (!targetReplyId.startsWith("STATUS_")) {
+                                        val targetIndex = reversedMessages.indexOfFirst { it.id == targetReplyId }
+                                        if (targetIndex >= 0) {
+                                            val listItemIndex = targetIndex + 1
+                                            val isAlreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == listItemIndex }
+
+                                            if (!isAlreadyVisible) {
+                                                coroutineScope.launch {
+                                                    val viewportHeight = listState.layoutInfo.viewportSize.height
+                                                    val centerOffset = -(viewportHeight / 2 - with(density) { 36.dp.roundToPx() })
+                                                    listState.animateScrollToItem(
+                                                        index = listItemIndex,
+                                                        scrollOffset = centerOffset
+                                                    )
+                                                }
+                                            }
+
+                                            highlightTimerJob?.cancel()
+                                            highlightedMessageId = targetReplyId
+                                            highlightTimerJob = coroutineScope.launch {
+                                                delay(900L)
+                                                if (highlightedMessageId == targetReplyId) {
+                                                    highlightedMessageId = null
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onDoubleTapReact = { targetId ->
+                                    isSwitchingToEmoji = false
+                                    isEmojiPickerOpen = false
+                                    reactingMessageId = targetId
+
+                                    coroutineScope.launch {
+                                        val targetIndex = reversedMessages.indexOfFirst { it.id == targetId }
+                                        if (targetIndex >= 0) {
+                                            val listItemIndex = targetIndex + 1
+                                            val visibleInfo = listState.layoutInfo.visibleItemsInfo.find { it.index == listItemIndex }
+                                            if (visibleInfo != null) {
+                                                val keyboardHeightDp = KeyboardHeightHelper.getCachedKeyboardHeight(context)
+                                                val pickerTotalHeightPx = with(density) { (keyboardHeightDp + 48f).dp.roundToPx() }
+                                                val currentBottomInsetPx = maxOf(imeBottom, navBarsBottom)
+                                                val deltaHeightPx = (pickerTotalHeightPx - currentBottomInsetPx).coerceAtLeast(0)
+
+                                                if (visibleInfo.offset < deltaHeightPx) {
+                                                    delay(50L)
+                                                    listState.animateScrollToItem(
+                                                        index = listItemIndex,
+                                                        scrollOffset = with(density) { 10.dp.roundToPx() }
+                                                    )
+                                                } else {
+                                                    delay(20L)
+                                                    val desiredOffset = (visibleInfo.offset - deltaHeightPx).coerceAtLeast(0)
+                                                    listState.scrollToItem(
+                                                        index = listItemIndex,
+                                                        scrollOffset = desiredOffset
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onReactionBadgeClick = { targetMsg ->
+                                    viewingReactionsMessage = targetMsg
+                                }
+                            )
+                        }
+                    }
+                }
+
+                StickyDateHeaderOverlay(
+                    dateText = stickyTopDateLabel,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (isEmojiPickerOpen || reactingMessageId != null) 0.dp else bottomInsetDp)
+            ) {
+                if (reactingMessageId != null) {
+                    ReactionPickerHeader(
+                        onCancel = { reactingMessageId = null }
+                    )
+
+                    ChatEmojiPicker(
+                        heightDp = KeyboardHeightHelper.getCachedKeyboardHeight(context),
+                        onEmojiClick = { emojiStr ->
+                            val targetId = reactingMessageId
+                            if (targetId != null) {
+                                ChatEngine.setReaction(context, targetId, emojiStr)
+                            }
+                            reactingMessageId = null
+                        },
+                        onBackspaceClick = {
+                            val targetId = reactingMessageId
+                            if (targetId != null) {
+                                ChatEngine.setReaction(context, targetId, "")
+                            }
+                            reactingMessageId = null
+                        }
+                    )
+                } else {
+                    ChatInputBar(
+                        textFieldValue = inputTextFieldValue,
+                        onTextFieldValueChange = { inputTextFieldValue = it },
+                        isEmojiPickerOpen = isEmojiPickerOpen,
+                        onToggleEmojiPicker = {
+                            if (isEmojiPickerOpen) {
+                                isEmojiPickerOpen = false
+                                keyboardController?.show()
+                            } else {
+                                isSwitchingToEmoji = true
+                                keyboardController?.hide()
+                                isEmojiPickerOpen = true
+                            }
+                        },
+                        onInputClick = {
+                            isSwitchingToEmoji = false
+                            if (isEmojiPickerOpen) {
+                                isEmojiPickerOpen = false
+                            }
+                        },
+                        replyingToMessage = replyingToMessage,
+                        onCancelReply = { replyingToMessage = null },
+                        editingMessage = editingMessage,
+                        onCancelEdit = {
+                            editingMessage = null
+                            inputTextFieldValue = TextFieldValue("")
+                        },
+                        myCode = myCode,
+                        partnerDisplayName = partnerDisplayName,
+                        onCameraClick = {
+                            if (isEmojiPickerOpen) {
+                                isEmojiPickerOpen = false
+                            }
+                            val cacheFolder = File(context.cacheDir, "camera_captures").apply {
+                                if (!exists()) mkdirs()
+                            }
+                            val photoFile = File(cacheFolder, "CAM_${System.currentTimeMillis()}.jpg")
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.provider",
+                                photoFile
+                            )
+                            tempCameraUriString = uri.toString()
+                            cameraLauncher.launch(uri)
+                        },
+                        onGalleryClick = {
+                            if (isEmojiPickerOpen) {
+                                isEmojiPickerOpen = false
+                            }
+                            galleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        onSend = {
+                            val cleanText = inputTextFieldValue.text.trim()
+                            if (cleanText.isNotEmpty()) {
+                                val activeEdit = editingMessage
+                                if (activeEdit != null) {
+                                    ChatEngine.editMessage(context, activeEdit.id, cleanText)
+                                    editingMessage = null
+                                    inputTextFieldValue = TextFieldValue("")
+                                } else {
+                                    ChatEngine.setTyping(context, false)
+                                    ChatEngine.sendMessage(
+                                        context = context,
+                                        text = cleanText,
+                                        replyToId = replyingToMessage?.id,
+                                        replyToText = null,
+                                        replyToSenderId = null
+                                    )
+                                    inputTextFieldValue = TextFieldValue("")
+                                    replyingToMessage = null
+                                    coroutineScope.launch {
+                                        if (reversedMessages.isNotEmpty()) {
+                                            listState.animateScrollToItem(0)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+
+                    if (isEmojiPickerOpen) {
+                        ChatEmojiPicker(
+                            heightDp = KeyboardHeightHelper.getCachedKeyboardHeight(context),
+                            onEmojiClick = { emojiStr ->
+                                val currentText = inputTextFieldValue.text
+                                val selection = inputTextFieldValue.selection
+                                val start = selection.min
+                                val end = selection.max
+                                val newText = currentText.replaceRange(start, end, emojiStr)
+                                val newCursor = start + emojiStr.length
+                                inputTextFieldValue = TextFieldValue(
+                                    text = newText,
+                                    selection = TextRange(newCursor)
+                                )
                             },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = positiveLabel,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = positiveTextColor
+                            onBackspaceClick = {
+                                val currentText = inputTextFieldValue.text
+                                val selection = inputTextFieldValue.selection
+                                if (selection.min != selection.max) {
+                                    val newText = currentText.removeRange(selection.min, selection.max)
+                                    inputTextFieldValue = TextFieldValue(
+                                        text = newText,
+                                        selection = TextRange(selection.min)
+                                    )
+                                } else if (selection.min > 0) {
+                                    val cursor = selection.min
+                                    val codePointBefore = Character.codePointBefore(currentText, cursor)
+                                    val charCount = Character.charCount(codePointBefore)
+                                    val newText = currentText.substring(0, cursor - charCount) + currentText.substring(cursor)
+                                    inputTextFieldValue = TextFieldValue(
+                                        text = newText,
+                                        selection = TextRange(cursor - charCount)
+                                    )
+                                }
+                            }
                         )
                     }
                 }
@@ -869,8 +1017,88 @@ private fun CallModeConfirmationOverlay(
     }
 }
 
-internal fun formatCallDuration(totalSeconds: Int): String {
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return String.format("%02d:%02d", minutes, seconds)
+@Composable
+private fun StickyDateHeaderOverlay(
+    dateText: String?,
+    modifier: Modifier = Modifier
+) {
+    var displayedText by remember { mutableStateOf("") }
+    if (!dateText.isNullOrEmpty()) {
+        displayedText = dateText
+    }
+
+    AnimatedVisibility(
+        visible = !dateText.isNullOrEmpty(),
+        enter = fadeIn(animationSpec = tween(150)),
+        exit = fadeOut(animationSpec = tween(150)),
+        modifier = modifier
+    ) {
+        DateSeparatorPill(
+            text = displayedText
+        )
+    }
+}
+
+@Composable
+private fun DateSeparatorPill(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = DatePillBackgroundColor,
+            shadowElevation = 2.dp
+        ) {
+            Text(
+                text = text,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.75f),
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.5.dp),
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeight = 14.sp
+                )
+            )
+        }
+    }
+}
+
+private fun isSameDay(t1: Long, t2: Long): Boolean {
+    if (t1 <= 0L || t2 <= 0L) return false
+    return try {
+        val d1 = Instant.ofEpochMilli(t1).atZone(ZoneId.systemDefault()).toLocalDate()
+        val d2 = Instant.ofEpochMilli(t2).atZone(ZoneId.systemDefault()).toLocalDate()
+        d1.isEqual(d2)
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun formatChatDateHeader(timestamp: Long): String {
+    if (timestamp <= 0L) return ""
+    return try {
+        val msgDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
+        val today = LocalDate.now()
+        val daysDiff = ChronoUnit.DAYS.between(msgDate, today)
+
+        when {
+            msgDate.isEqual(today) -> "Today"
+            msgDate.isEqual(today.minusDays(1)) -> "Yesterday"
+            daysDiff in 2..6 -> {
+                val dayFormatter = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH)
+                msgDate.format(dayFormatter)
+            }
+            else -> {
+                val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+                msgDate.format(dateFormatter)
+            }
+        }
+    } catch (_: Exception) {
+        ""
+    }
 }
