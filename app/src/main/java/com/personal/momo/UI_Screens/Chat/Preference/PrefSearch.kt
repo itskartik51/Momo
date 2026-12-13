@@ -1,12 +1,14 @@
 package com.personal.momo.UI_Screens.Chat.Preference
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -18,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -149,7 +150,6 @@ object PrefSearchManager {
             }
 
             if (matchedIds.isNotEmpty()) {
-                // Jump to the earliest (first) message of that date so the user starts reading from the top of that day
                 return SearchEvaluationResult(
                     matchingMessageIds = matchedIds,
                     initialMatchIndex = matchedIds.lastIndex,
@@ -447,15 +447,20 @@ internal fun ChatSearchTopHeader(
     val surfaceColor = MaterialTheme.colorScheme.surface
     val isDarkTheme = surfaceColor.luminance() < 0.5f
 
-    val fieldBgColor = if (isDarkTheme) {
-        Color(0xFF1C1F2A)
+    val capsuleBgColor = if (isDarkTheme) {
+        Color(0xFF222631)
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        Color(0xFFEEF0F4)
     }
-    val fieldBorderColor = if (isDarkTheme) {
-        Color(0xFF2B2F3E)
+    val iconTint = if (isDarkTheme) {
+        Color(0xFFE8EAED)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        Color(0xFF1C1E26)
+    }
+    val placeholderColor = if (isDarkTheme) {
+        Color(0xFF8E94A3)
+    } else {
+        Color(0xFF6B7280)
     }
 
     val hasOlderMatch = totalMatches > 0 && currentMatchIndex < totalMatches - 1
@@ -468,85 +473,74 @@ internal fun ChatSearchTopHeader(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = surfaceColor,
-        shadowElevation = 2.dp
+        shadowElevation = 1.dp
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .height(60.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
         ) {
-            // Left Slot: Back Icon when query is empty -> Match Count when query has 1+ character
-            Box(
-                modifier = Modifier.size(40.dp),
-                contentAlignment = Alignment.Center
+            // Single borderless WhatsApp-style capsule containing Back/Count, Input, Clear & Up/Down
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(capsuleBgColor)
+                    .padding(start = 6.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                AnimatedContent(
-                    targetState = query.isNotEmpty(),
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(140)) togetherWith fadeOut(animationSpec = tween(110))
-                    },
-                    label = "SearchBackOrCountTransition"
-                ) { hasQuery ->
-                    if (hasQuery) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
+                // Inside Left: Back Arrow when query is empty -> Match Count when query is typed
+                Box(
+                    modifier = Modifier.size(36.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedContent(
+                        targetState = query.isNotEmpty(),
+                        transitionSpec = {
+                            fadeIn(animationSpec = tween(140)) togetherWith fadeOut(animationSpec = tween(110))
+                        },
+                        label = "SearchCapsuleBackOrCount"
+                    ) { hasQuery ->
+                        if (hasQuery) {
                             Text(
                                 text = totalMatches.toString(),
-                                fontSize = if (totalMatches >= 100) 13.5.sp else 15.5.sp,
+                                fontSize = if (totalMatches >= 100) 13.sp else 15.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = iconTint,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 style = TextStyle(
                                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                                 )
                             )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .bounceClick(scaleDown = 0.94f) {
-                                    onCloseSearch()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Close Search",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .bounceClick(scaleDown = 0.94f) {
+                                        onCloseSearch()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Close Search",
+                                    tint = iconTint,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
-            // Center Slot: Search Input Pill
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(fieldBgColor)
-                    .border(
-                        width = 1.dp,
-                        color = fieldBorderColor,
-                        shape = RoundedCornerShape(20.dp)
-                    )
-                    .padding(start = 14.dp, end = if (query.isNotEmpty()) 6.dp else 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                // Inside Center: Borderless Search Input
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
@@ -555,7 +549,7 @@ internal fun ChatSearchTopHeader(
                         Text(
                             text = "Search...",
                             fontSize = 15.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
+                            color = placeholderColor,
                             maxLines = 1,
                             style = TextStyle(
                                 platformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -572,7 +566,7 @@ internal fun ChatSearchTopHeader(
                             .focusRequester(focusRequester),
                         textStyle = TextStyle(
                             fontSize = 15.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = iconTint,
                             platformStyle = PlatformTextStyle(includeFontPadding = false)
                         ),
                         keyboardOptions = KeyboardOptions(
@@ -590,85 +584,87 @@ internal fun ChatSearchTopHeader(
                     )
                 }
 
-                if (query.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .bounceClick(scaleDown = 0.94f) {
-                                onQueryChange("")
-                            },
-                        contentAlignment = Alignment.Center
+                // Inside Right: Clear (×) + Up (⌃) + Down (⌄) inside the same capsule
+                AnimatedVisibility(
+                    visible = query.isNotEmpty(),
+                    enter = fadeIn(animationSpec = tween(140)) + expandHorizontally(expandFrom = Alignment.End),
+                    exit = fadeOut(animationSpec = tween(110)) + shrinkHorizontally(shrinkTowards = Alignment.End)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Clear Search",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                            modifier = Modifier.size(17.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .bounceClick(scaleDown = 0.94f) {
+                                    onQueryChange("")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear Search",
+                                tint = placeholderColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (hasOlderMatch) {
+                                        Modifier.bounceClick(scaleDown = 0.94f) {
+                                            onNavigateOlder()
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowUp,
+                                contentDescription = "Previous Result",
+                                tint = if (hasOlderMatch) {
+                                    iconTint
+                                } else {
+                                    iconTint.copy(alpha = 0.28f)
+                                },
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (hasNewerMatch) {
+                                        Modifier.bounceClick(scaleDown = 0.94f) {
+                                            onNavigateNewer()
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Next Result",
+                                tint = if (hasNewerMatch) {
+                                    iconTint
+                                } else {
+                                    iconTint.copy(alpha = 0.28f)
+                                },
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-
-            // Right Slot: Up (Older Match) & Down (Newer Match) Navigation Arrows
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (hasOlderMatch) {
-                                Modifier.bounceClick(scaleDown = 0.94f) {
-                                    onNavigateOlder()
-                                }
-                            } else {
-                                Modifier
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowUp,
-                        contentDescription = "Previous Result",
-                        tint = if (hasOlderMatch) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-                        },
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (hasNewerMatch) {
-                                Modifier.bounceClick(scaleDown = 0.94f) {
-                                    onNavigateNewer()
-                                }
-                            } else {
-                                Modifier
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Next Result",
-                        tint = if (hasNewerMatch) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-                        },
-                        modifier = Modifier.size(24.dp)
-                    )
                 }
             }
         }
