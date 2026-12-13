@@ -215,9 +215,10 @@ fun ChatScreen(
     var isSearchMode by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var currentMatchIndex by rememberSaveable { mutableIntStateOf(0) }
-    val matchingMessageIds = remember(reversedMessages, searchQuery) {
-        PrefSearchManager.findMatchingMessageIds(reversedMessages, searchQuery)
+    val searchEvalResult = remember(reversedMessages, searchQuery) {
+        PrefSearchManager.evaluateSearch(reversedMessages, searchQuery)
     }
+    val matchingMessageIds = searchEvalResult.matchingMessageIds
 
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var highlightTimerJob by remember { mutableStateOf<Job?>(null) }
@@ -671,19 +672,21 @@ fun ChatScreen(
                     query = searchQuery,
                     onQueryChange = { newQuery ->
                         searchQuery = newQuery
-                        currentMatchIndex = 0
                         if (newQuery.isEmpty()) {
+                            currentMatchIndex = 0
                             highlightTimerJob?.cancel()
                             highlightedMessageId = null
                         } else {
-                            val updatedMatches = PrefSearchManager.findMatchingMessageIds(
+                            val updatedEval = PrefSearchManager.evaluateSearch(
                                 reversedMessages = reversedMessages,
                                 query = newQuery
                             )
-                            val firstMatchId = updatedMatches.firstOrNull()
-                            if (firstMatchId != null) {
+                            currentMatchIndex = updatedEval.initialMatchIndex
+                            val targetMatchId = updatedEval.matchingMessageIds.getOrNull(updatedEval.initialMatchIndex)
+                                ?: updatedEval.fallbackScrollMessageId
+                            if (targetMatchId != null) {
                                 scrollToAndHighlightMessage(
-                                    targetMessageId = firstMatchId,
+                                    targetMessageId = targetMatchId,
                                     forceScrollEvenIfVisible = true
                                 )
                             } else {
@@ -721,6 +724,7 @@ fun ChatScreen(
                         focusManager.clearFocus()
                         keyboardController?.hide()
                         val targetId = matchingMessageIds.getOrNull(currentMatchIndex)
+                            ?: searchEvalResult.fallbackScrollMessageId
                         if (targetId != null) {
                             scrollToAndHighlightMessage(
                                 targetMessageId = targetId,
