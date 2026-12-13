@@ -6,6 +6,7 @@ import com.personal.momo.UI_Screens.Call.CallManager
 import com.personal.momo.UI_Screens.Chat.ChatEngine
 import com.personal.momo.UI_Screens.Chat.ChatMessage
 import com.personal.momo.UI_Screens.Chat.ChatRepository
+import com.personal.momo.UI_Screens.Chat.ChatScheduleManager
 import com.personal.momo.UI_Screens.Chat.Preference.ChatNotificationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,8 +72,9 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
         val myCode = ChatEngine.getMySenderCode(applicationContext)
 
         if (senderCode != myCode) {
+            val isScheduledForFuture = timestamp > System.currentTimeMillis() + 1000L
             val activeNow = ChatEngine.isChatScreenActive()
-            val initialDeliveryStatus = if (activeNow) 3 else 2
+            val initialDeliveryStatus = if (activeNow && !isScheduledForFuture) 3 else 2
 
             val incomingMessage = ChatMessage(
                 id = messageId,
@@ -96,7 +98,9 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
                 ChatRepository.init(applicationContext)
                 ChatRepository.saveMessage(applicationContext, incomingMessage)
 
-                if (!activeNow) {
+                if (isScheduledForFuture) {
+                    ChatScheduleManager.scheduleReveal(applicationContext, timestamp)
+                } else if (!activeNow) {
                     ChatNotificationManager.onIncomingMessage(applicationContext, myCode)
                 }
             }
