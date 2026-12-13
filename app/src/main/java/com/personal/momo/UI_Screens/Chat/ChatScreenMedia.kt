@@ -47,11 +47,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +65,7 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import com.personal.momo.UI_Screens.Chat.Media.MediaCompressor
 import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayer
+import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
 import java.io.File
@@ -262,11 +265,13 @@ internal fun MediaBubbleMessageContent(
     partnerDisplayName: String,
     bubbleShape: Shape,
     isSelectionMode: Boolean,
+    searchQuery: String = "",
     onToggleSelect: (String) -> Unit,
     onReplyClick: (String) -> Unit,
     onDoubleTapReact: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val hasReply = replyToMessage != null
     val hasCaption = message.text.isNotBlank()
 
@@ -558,13 +563,22 @@ internal fun MediaBubbleMessageContent(
         }
 
         if (hasCaption) {
+            val highlightedCaption = remember(message.text, searchQuery, isOutgoing, isDarkTheme) {
+                PrefSearchManager.applySearchHighlight(
+                    baseText = AnnotatedString(message.text),
+                    query = searchQuery,
+                    isOutgoing = isOutgoing,
+                    isDarkTheme = isDarkTheme
+                )
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 7.dp)
             ) {
-                EmojiText(
-                    text = message.text,
+                Text(
+                    text = highlightedCaption,
                     fontSize = 16.sp,
                     color = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface,
                     lineHeight = 21.5.sp,
