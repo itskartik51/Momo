@@ -229,7 +229,7 @@ object MomoStorage {
         if (localPath.isNullOrBlank()) return null
 
         val directFile = File(localPath)
-        if (directFile.Absolute && directFile.exists() && directFile.length() > 0L) return directFile
+        if (directFile.isAbsolute && directFile.exists() && directFile.length() > 0L) return directFile
 
         if (CompanionSessionStore.isGuestMode) return null
 
