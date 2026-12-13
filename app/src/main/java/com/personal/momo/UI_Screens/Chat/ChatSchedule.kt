@@ -14,8 +14,14 @@ import android.content.Intent
 import android.os.Build
 import android.text.format.DateFormat
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +38,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -318,11 +327,21 @@ fun ScheduledMessagesDialog(
     val allScheduledOutgoing by ChatRepository.scheduledMessagesFlow.collectAsState()
     var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var messagePendingDelete by remember { mutableStateOf<ChatMessage?>(null) }
+    var copiedNoticeTrigger by remember { mutableIntStateOf(0) }
+    var showCopiedNotice by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000L)
             currentTimeMillis = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(copiedNoticeTrigger) {
+        if (copiedNoticeTrigger > 0) {
+            showCopiedNotice = true
+            delay(1800L)
+            showCopiedNotice = false
         }
     }
 
@@ -459,9 +478,57 @@ fun ScheduledMessagesDialog(
                             ) { msg ->
                                 ScheduledMessageCard(
                                     message = msg,
+                                    onCopyMessage = {
+                                        copiedNoticeTrigger++
+                                    },
                                     onDeleteClick = {
                                         messagePendingDelete = msg
                                     }
+                                )
+                            }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showCopiedNotice,
+                        enter = fadeIn(animationSpec = tween(160)),
+                        exit = fadeOut(animationSpec = tween(180)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF141518).copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                            shadowElevation = 8.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(MomoPrimaryGradient),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(7.dp))
+
+                                Text(
+                                    text = "Scheduled message copied",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.92f)
                                 )
                             }
                         }
@@ -475,6 +542,7 @@ fun ScheduledMessagesDialog(
 @Composable
 private fun ScheduledMessageCard(
     message: ChatMessage,
+    onCopyMessage: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -559,10 +627,13 @@ private fun ScheduledMessageCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .bounceClick(scaleDown = 0.97f) {
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
                         val fullTextToCopy = message.text.ifBlank { previewContent }
                         copyScheduledTextToClipboard(context, fullTextToCopy)
+                        onCopyMessage()
                     }
                     .padding(vertical = 2.dp)
             ) {
@@ -588,10 +659,6 @@ private fun copyScheduledTextToClipboard(context: Context, text: String) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clip = ClipData.newPlainText("Scheduled Message", text)
         clipboard?.setPrimaryClip(clip)
-
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            Toast.makeText(context.applicationContext, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-        }
     } catch (_: Exception) {}
 }
 
