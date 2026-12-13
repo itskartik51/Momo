@@ -293,26 +293,34 @@ object ChatRepository {
     private val _messagesFlow = MutableStateFlow(emptyList<ChatMessage>())
     val messagesFlow: StateFlow<List<ChatMessage>> = _messagesFlow.asStateFlow()
 
+    private val _scheduledMessagesFlow = MutableStateFlow(emptyList<ChatMessage>())
+    val scheduledMessagesFlow: StateFlow<List<ChatMessage>> = _scheduledMessagesFlow.asStateFlow()
+
     @Volatile
     private var isInitialized = false
 
     @Volatile
     private var hasUnreadableExistingFile = false
 
-    private fun computeVisibleMessagesLocked(context: Context): List<ChatMessage> {
+    private fun computeVisibleMessagesLocked(): List<ChatMessage> {
+        val now = System.currentTimeMillis()
+        return allMessages.filter { msg -> msg.timestamp <= now }
+    }
+
+    private fun computeScheduledOutgoingMessagesLocked(context: Context): List<ChatMessage> {
         val now = System.currentTimeMillis()
         val myCode = ChatEngine.getMySenderCode(context)
-        return allMessages.filter { msg ->
-            msg.senderId == myCode || msg.timestamp <= now
-        }
+        return allMessages
+            .filter { msg -> msg.senderId == myCode && msg.timestamp > now }
+            .sortedBy { it.timestamp }
     }
 
     private fun publishVisibleMessagesLocked(context: Context) {
-        _messagesFlow.value = computeVisibleMessagesLocked(context)
+        _messagesFlow.value = computeVisibleMessagesLocked()
+        _scheduledMessagesFlow.value = computeScheduledOutgoingMessagesLocked(context)
         val now = System.currentTimeMillis()
-        val myCode = ChatEngine.getMySenderCode(context)
         val nextScheduledTime = allMessages
-            .firstOrNull { it.senderId != myCode && it.timestamp > now }
+            .firstOrNull { it.timestamp > now }
             ?.timestamp
 
         if (nextScheduledTime != null) {
@@ -338,6 +346,7 @@ object ChatRepository {
 
     fun clearGuestMessagesInMemory() {
         _messagesFlow.value = emptyList()
+        _scheduledMessagesFlow.value = emptyList()
     }
 
     suspend fun init(context: Context) {
@@ -352,8 +361,9 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
             val previousIds = _messagesFlow.value.mapTo(HashSet()) { it.id }
-            val updatedVisible = computeVisibleMessagesLocked(appContext)
+            val updatedVisible = computeVisibleMessagesLocked()
             _messagesFlow.value = updatedVisible
+            _scheduledMessagesFlow.value = computeScheduledOutgoingMessagesLocked(appContext)
             updatedVisible.filter { it.id !in previousIds }
         }
     }
@@ -364,8 +374,7 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
             val now = System.currentTimeMillis()
-            val myCode = ChatEngine.getMySenderCode(appContext)
-            allMessages.firstOrNull { it.senderId != myCode && it.timestamp > now }?.timestamp
+            allMessages.firstOrNull { it.timestamp > now }?.timestamp
         }
     }
 
@@ -482,6 +491,7 @@ object ChatRepository {
             hasUnreadableExistingFile = false
             allMessages.clear()
             _messagesFlow.value = emptyList()
+            _scheduledMessagesFlow.value = emptyList()
             isInitialized = true
             return
         }
@@ -492,6 +502,7 @@ object ChatRepository {
                 hasUnreadableExistingFile = false
                 allMessages.clear()
                 _messagesFlow.value = emptyList()
+                _scheduledMessagesFlow.value = emptyList()
                 isInitialized = true
                 return
             }
@@ -539,16 +550,16 @@ object ChatRepository {
                 val appContext = context.applicationContext
                 val file = File(MomoStorage.getChatDir(appContext), FILE_NAME)
                 if (!file.exists() || file.length() <= 0L) {
-                    return@withContext Result.failure(Exception("Backup file not found in Chat folder"))
+                    return@withLock Result.failure(Exception("Backup file not found in Chat folder"))
                 }
                 if (!file.canRead()) {
-                    return@withContext Result.failure(SecurityException("Permission denied by Android storage"))
+                    return@withLock Result.failure(SecurityException("Permission denied by Android storage"))
                 }
 
                 val content = file.readText()
                 val importedList = parseMessagesFromJson(content)
                 if (importedList.isEmpty()) {
-                    return@withContext Result.failure(Exception("No messages found in backup file"))
+                    return@withLock Result.failure(Exception("No messages found in backup file"))
                 }
 
                 val mergedList = mergeAndSaveMessagesLocked(appContext, importedList)
