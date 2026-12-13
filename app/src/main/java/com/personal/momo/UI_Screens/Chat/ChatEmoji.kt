@@ -10,7 +10,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -80,7 +79,7 @@ import java.io.File
 object KeyboardHeightHelper {
     private const val PREFS_NAME = "momo_keyboard_prefs"
     private const val KEY_HEIGHT = "cached_keyboard_height_dp"
-    const val DEFAULT_KEYBOARD_HEIGHT_DP = 280f
+    const val DEFAULT_KEYBOARD_HEIGHT_DP = 305f
 
     fun getCachedKeyboardHeight(context: Context): Float {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -88,7 +87,7 @@ object KeyboardHeightHelper {
     }
 
     fun saveKeyboardHeight(context: Context, heightDp: Float) {
-        if (heightDp in 180f..460f) {
+        if (heightDp in 180f..520f) {
             val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             if (sp.getFloat(KEY_HEIGHT, 0f) != heightDp) {
                 sp.edit().putFloat(KEY_HEIGHT, heightDp).apply()
@@ -349,7 +348,7 @@ private object NativeEmojiStore {
         "😒", "🙄", "😬", "🤥", "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢", "🤮", "🤧", "🥵", "🥶", "🥴",
         "😵", "🤯", "🤠", "🥳", "🥸", "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲", "😳", "🥺", "😦", "😧",
         "😨", "😰", "😥", "😢", "😭", "😱", "😖", "😣", "😞", "😓", "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈",
-        "👿", "💀", "💩", "🤡", "👹", "👺", "👻", "👽", "👾", "🤖", "🫂", "😺", "😸", "😹", "😻", "😼", "😽", "🙀", "😿",
+        "👿", "💀", "💩", "🤡", "👹", "👺", "👻", "👽", "👾", "🤖", "😺", "😸", "😹", "😻", "😼", "😽", "🙀", "😿",
         "😾", "🙈", "🙉", "🙊", "💋", "💌", "💘", "💝", "💖", "💗", "💓", "💞", "💕", "💟", "❣️", "💔", "❤️", "🧡",
         "💛", "💚", "💙", "💜", "🤎", "🖤", "🤍", "💯", "💢", "💥", "💫", "💦", "💨", "🕳️", "💣", "💬", "🗨️", "🗯️",
         "💭", "💤", "👋", "🤚", "🖐️", "✋", "🖖", "👌", "🤌", "🤏", "✌️", "🤞", "🫰", "🤟", "🤘", "🤙", "👈", "👉",
@@ -487,7 +486,6 @@ fun ChatEmojiPicker(
     val bottomBarBgColor = if (isDarkTheme) Color(0xFF161820) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)
     val iconActiveTint = if (isDarkTheme) Color.White else Color(0xFF111318)
     val iconInactiveTint = if (isDarkTheme) Color.White.copy(alpha = 0.48f) else Color(0xFF111318).copy(alpha = 0.45f)
-    val dividerColor = if (isDarkTheme) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.08f)
 
     val stickersEnabled = onStickerClick != null
     val pageCount = if (stickersEnabled) 2 else 1
@@ -546,15 +544,12 @@ fun ChatEmojiPicker(
             }
     }
 
+    // Outer height matches WindowInsets.ime 1:1 so switching keyboard <-> emoji never shifts the input bar
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(heightDp.dp)
             .background(pickerBgColor)
-            .border(
-                width = 0.8.dp,
-                color = dividerColor
-            )
             .navigationBarsPadding()
     ) {
         // 1. WhatsApp-style Top Bar: Centered Pill (Emoji | Sticker) + Top-Right Backspace
