@@ -100,9 +100,12 @@ enum class ChatNotificationMode(
 object ChatNotificationManager {
     private const val PREFS_NAME = "momo_chat_preferences"
     private const val KEY_NOTIFICATION_MODE = "chat_notification_mode"
+    private const val KEY_ALERTED_MESSAGE_IDS = "alerted_message_ids_csv"
     private const val CHANNEL_ID = "momo_chat_messages_high_v1"
     private const val CHANNEL_NAME = "MomoChat Messages"
     private const val NOTIFICATION_ID = 4091
+
+    private val notifyLock = Any()
 
     fun getNotificationMode(context: Context): ChatNotificationMode {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -145,122 +148,155 @@ object ChatNotificationManager {
         } catch (_: Exception) {}
     }
 
+    private fun getAlertedMessageIds(appContext: Context): LinkedHashSet<String> {
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_ALERTED_MESSAGE_IDS, "").orEmpty()
+        val set = LinkedHashSet<String>()
+        if (raw.isNotBlank()) {
+            raw.split(",").filterTo(set) { it.isNotBlank() }
+        }
+        return set
+    }
+
+    private fun saveAlertedMessageIds(appContext: Context, ids: LinkedHashSet<String>) {
+        val trimmed = if (ids.size > 250) {
+            ids.toList().takeLast(250)
+        } else {
+            ids.toList()
+        }
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_ALERTED_MESSAGE_IDS, trimmed.joinToString(",")).commit()
+    }
+
     fun onIncomingMessage(context: Context, mySenderCode: Int) {
-        val appContext = context.applicationContext
-        val mode = getNotificationMode(appContext)
-        if (mode == ChatNotificationMode.MUTE) return
+        synchronized(notifyLock) {
+            val appContext = context.applicationContext
+            val mode = getNotificationMode(appContext)
+            if (mode == ChatNotificationMode.MUTE) return
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val hasPermission = ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasPermission) return
-        }
-
-        val unreadMessages = ChatRepository.messagesFlow.value
-            .filter { it.senderId != mySenderCode && it.status < 3 }
-            .sortedBy { it.timestamp }
-
-        if (unreadMessages.isEmpty()) return
-
-        ensureChannelCreated(appContext)
-
-        val partnerName = PrefNameManager.getPartnerDisplayName(appContext)
-        val myName = if (mySenderCode == 2) "Momo" else "Kanu"
-
-        val launchIntent = appContext.packageManager
-            .getLaunchIntentForPackage(appContext.packageName)
-            ?.apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val hasPermission = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasPermission) return
             }
 
-        val contentPendingIntent = if (launchIntent != null) {
-            PendingIntent.getActivity(
-                appContext,
-                NOTIFICATION_ID,
-                launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        } else null
+            val now = System.currentTimeMillis()
+            val unreadMessages = ChatRepository.messagesFlow.value
+                .filter { it.senderId != mySenderCode && it.status < 3 && it.timestamp <= now }
+                .sortedBy { it.timestamp }
 
-        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_momo)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(false)
-            .setWhen(unreadMessages.last().timestamp)
-            .setShowWhen(true)
+            if (unreadMessages.isEmpty()) return
 
-        if (contentPendingIntent != null) {
-            builder.setContentIntent(contentPendingIntent)
-        }
+            // Prevent duplicate sound/vibration alerts when both FCM and Realtime DB deliver the same message
+            val alertedIds = getAlertedMessageIds(appContext)
+            val hasUnalertedMessage = unreadMessages.any { it.id !in alertedIds }
+            if (!hasUnalertedMessage) return
 
-        when (mode) {
-            ChatNotificationMode.PRIVACY -> {
-                val count = unreadMessages.size
-                val privacyTitle = if (count == 1) {
-                    "1 new notification"
-                } else {
-                    "$count new notifications"
+            for (msg in unreadMessages) {
+                alertedIds.add(msg.id)
+            }
+            saveAlertedMessageIds(appContext, alertedIds)
+
+            ensureChannelCreated(appContext)
+
+            val partnerName = PrefNameManager.getPartnerDisplayName(appContext)
+            val myName = if (mySenderCode == 2) "Momo" else "Kanu"
+
+            val launchIntent = appContext.packageManager
+                .getLaunchIntentForPackage(appContext.packageName)
+                ?.apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
 
-                builder
-                    .setContentTitle(privacyTitle)
-                    .setContentText(null)
-                    .setNumber(count)
-                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            val contentPendingIntent = if (launchIntent != null) {
+                PendingIntent.getActivity(
+                    appContext,
+                    NOTIFICATION_ID,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else null
+
+            val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_momo)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setWhen(unreadMessages.last().timestamp)
+                .setShowWhen(true)
+
+            if (contentPendingIntent != null) {
+                builder.setContentIntent(contentPendingIntent)
             }
 
-            ChatNotificationMode.ALLOW -> {
-                val mePerson = Person.Builder()
-                    .setName(myName)
-                    .setKey("user_$mySenderCode")
-                    .build()
+            when (mode) {
+                ChatNotificationMode.PRIVACY -> {
+                    val count = unreadMessages.size
+                    val privacyTitle = if (count == 1) {
+                        "1 new notification"
+                    } else {
+                        "$count new notifications"
+                    }
 
-                val partnerPerson = Person.Builder()
-                    .setName(partnerName)
-                    .setKey("partner_${if (mySenderCode == 1) 2 else 1}")
-                    .build()
+                    builder
+                        .setContentTitle(privacyTitle)
+                        .setContentText(null)
+                        .setNumber(count)
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                }
 
-                val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
-                    .setGroupConversation(false)
+                ChatNotificationMode.ALLOW -> {
+                    val mePerson = Person.Builder()
+                        .setName(myName)
+                        .setKey("user_$mySenderCode")
+                        .build()
 
-                for (msg in unreadMessages.takeLast(15)) {
-                    messagingStyle.addMessage(
-                        NotificationCompat.MessagingStyle.Message(
-                            formatNotificationMessageText(msg),
-                            msg.timestamp,
-                            partnerPerson
+                    val partnerPerson = Person.Builder()
+                        .setName(partnerName)
+                        .setKey("partner_${if (mySenderCode == 1) 2 else 1}")
+                        .build()
+
+                    val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
+                        .setGroupConversation(false)
+
+                    for (msg in unreadMessages.takeLast(15)) {
+                        messagingStyle.addMessage(
+                            NotificationCompat.MessagingStyle.Message(
+                                formatNotificationMessageText(msg),
+                                msg.timestamp,
+                                partnerPerson
+                            )
                         )
-                    )
+                    }
+
+                    val latestText = formatNotificationMessageText(unreadMessages.last())
+
+                    builder
+                        .setContentTitle(partnerName)
+                        .setContentText(latestText)
+                        .setStyle(messagingStyle)
+                        .setNumber(unreadMessages.size)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+                    if (unreadMessages.size > 1) {
+                        builder.setSubText("${unreadMessages.size} new messages")
+                    }
                 }
 
-                val latestText = formatNotificationMessageText(unreadMessages.last())
-
-                builder
-                    .setContentTitle(partnerName)
-                    .setContentText(latestText)
-                    .setStyle(messagingStyle)
-                    .setNumber(unreadMessages.size)
-                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-
-                if (unreadMessages.size > 1) {
-                    builder.setSubText("${unreadMessages.size} new messages")
-                }
+                ChatNotificationMode.MUTE -> return
             }
 
-            ChatNotificationMode.MUTE -> return
+            try {
+                NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, builder.build())
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {}
         }
-
-        try {
-            NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, builder.build())
-        } catch (_: SecurityException) {
-        } catch (_: Exception) {}
     }
 
     private fun formatNotificationMessageText(message: ChatMessage): String {
@@ -284,7 +320,7 @@ private val BellHeaderIcon: ImageVector by lazy {
         viewportHeight = 24f
     ).addPath(
         pathData = PathParser().parsePathString(
-            "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"
+            "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).build()
