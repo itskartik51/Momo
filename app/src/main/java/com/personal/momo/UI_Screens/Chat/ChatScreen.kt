@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -246,7 +248,7 @@ fun ChatScreen(
     var replyingToMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
-    // WhatsApp-style Overlap Hold & exact IME height locking state
+    // WhatsApp-style Bottom Overlay + Overlap Hold state
     var isEmojiPickerOpen by rememberSaveable { mutableStateOf(false) }
     var isWaitingForImeToShow by remember { mutableStateOf(false) }
     var isWaitingForImeToHide by remember { mutableStateOf(false) }
@@ -295,7 +297,7 @@ fun ChatScreen(
     val navBarsBottomDp = with(density) { navBarsBottom.toDp() }
     val isKeyboardActuallyOpen = imeBottom > navBarsBottom + with(density) { 120.dp.roundToPx() }
 
-    // Synchronize exact WindowInsets.ime height & manage Overlap Hold transitions
+    // Synchronize exact WindowInsets.ime height & release Overlap Hold once IME finishes rising
     LaunchedEffect(imeBottomDp, navBarsBottomDp) {
         val keyboardHeightFromInsets = imeBottomDp.value
         val minKeyboardThreshold = navBarsBottomDp.value + 120f
@@ -305,7 +307,7 @@ fun ChatScreen(
                 cachedKeyboardHeightDp = keyboardHeightFromInsets
                 KeyboardHeightHelper.saveKeyboardHeight(context, keyboardHeightFromInsets)
             }
-            if (isWaitingForImeToShow && keyboardHeightFromInsets >= cachedKeyboardHeightDp * 0.85f) {
+            if (isWaitingForImeToShow && keyboardHeightFromInsets >= cachedKeyboardHeightDp * 0.88f) {
                 isEmojiPickerOpen = false
                 isWaitingForImeToShow = false
             } else if (!isWaitingForImeToHide && !isWaitingForImeToShow && isEmojiPickerOpen) {
@@ -320,7 +322,7 @@ fun ChatScreen(
 
     LaunchedEffect(isWaitingForImeToShow) {
         if (isWaitingForImeToShow) {
-            delay(450L)
+            delay(420L)
             if (isWaitingForImeToShow) {
                 isEmojiPickerOpen = false
                 isWaitingForImeToShow = false
@@ -330,7 +332,7 @@ fun ChatScreen(
 
     LaunchedEffect(isWaitingForImeToHide) {
         if (isWaitingForImeToHide) {
-            delay(450L)
+            delay(420L)
             if (isWaitingForImeToHide) {
                 isWaitingForImeToHide = false
             }
@@ -538,16 +540,25 @@ fun ChatScreen(
         }
     }
 
+    // Lock Window to SOFT_INPUT_ADJUST_NOTHING so OS never pans or double-shifts DecorView
     DisposableEffect(context, view) {
         val window = (context as? Activity)?.window
         @Suppress("DEPRECATION")
         val previousStatusBarColor = window?.statusBarColor
+        val previousSoftInputMode = window?.attributes?.softInputMode
         val previousLightStatusBars = window?.let {
             WindowCompat.getInsetsController(it, view).isAppearanceLightStatusBars
         }
 
+        if (window != null) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        }
+
         onDispose {
             if (window != null) {
+                if (previousSoftInputMode != null) {
+                    window.setSoftInputMode(previousSoftInputMode)
+                }
                 if (previousStatusBarColor != null) {
                     @Suppress("DEPRECATION")
                     window.statusBarColor = previousStatusBarColor
@@ -716,11 +727,13 @@ fun ChatScreen(
         )
     }
 
-    // Single height-locked bottom slot: max(imeInset, savedKeyboardHeight) keeps input bar stationary
+    // Single synchronous bottom spacer height; picker renders as an independent bottom overlay
     val activePanelHeightDp = cachedKeyboardHeightDp.dp
-    val bottomDockHeightDp = when {
-        reactingMessageId != null || isEmojiPickerOpen -> maxOf(imeBottomDp, activePanelHeightDp)
-        else -> maxOf(imeBottomDp, navBarsBottomDp)
+    val isBottomOverlayVisible = reactingMessageId != null || isEmojiPickerOpen
+    val lockedBottomSpaceDp = if (isBottomOverlayVisible) {
+        maxOf(imeBottomDp, activePanelHeightDp)
+    } else {
+        maxOf(imeBottomDp, navBarsBottomDp)
     }
 
     Box(
@@ -1068,31 +1081,6 @@ fun ChatScreen(
                     ReactionPickerHeader(
                         onCancel = { reactingMessageId = null }
                     )
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(bottomDockHeightDp),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        ChatEmojiPicker(
-                            heightDp = cachedKeyboardHeightDp,
-                            onEmojiClick = { emojiStr ->
-                                val targetId = reactingMessageId
-                                if (targetId != null) {
-                                    ChatEngine.setReaction(context, targetId, emojiStr)
-                                }
-                                reactingMessageId = null
-                            },
-                            onBackspaceClick = {
-                                val targetId = reactingMessageId
-                                if (targetId != null) {
-                                    ChatEngine.setReaction(context, targetId, "")
-                                }
-                                reactingMessageId = null
-                            }
-                        )
-                    }
                 } else {
                     ChatInputBar(
                         textFieldValue = inputTextFieldValue,
@@ -1103,12 +1091,12 @@ fun ChatScreen(
                                 exitSearchMode()
                             }
                             if (isEmojiPickerOpen && !isWaitingForImeToShow) {
-                                // Emoji -> Keyboard: Overlap Hold keeps emoji picker stationary until IME rises
+                                // Emoji -> Keyboard: Overlap Hold keeps overlay stationary until IME rises
                                 isWaitingForImeToHide = false
                                 isWaitingForImeToShow = true
                                 keyboardController?.show()
                             } else {
-                                // Keyboard -> Emoji: Mount emoji picker at exact IME height before hiding IME
+                                // Keyboard -> Emoji: Show overlay at exact IME height before hiding IME
                                 isWaitingForImeToShow = false
                                 if (isKeyboardActuallyOpen) {
                                     isWaitingForImeToHide = true
@@ -1210,68 +1198,97 @@ fun ChatScreen(
                             }
                         }
                     )
+                }
 
-                    // Height-locked bottom dock prevents any frame drop or jump on low-end devices
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(bottomDockHeightDp),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        if (isEmojiPickerOpen) {
-                            ChatEmojiPicker(
-                                heightDp = cachedKeyboardHeightDp,
-                                onEmojiClick = { emojiStr ->
-                                    val currentText = inputTextFieldValue.text
-                                    val selection = inputTextFieldValue.selection
-                                    val start = selection.min
-                                    val end = selection.max
-                                    val newText = currentText.replaceRange(start, end, emojiStr)
-                                    val newCursor = start + emojiStr.length
-                                    inputTextFieldValue = TextFieldValue(
-                                        text = newText,
-                                        selection = TextRange(newCursor)
-                                    )
-                                },
-                                onBackspaceClick = {
-                                    val currentText = inputTextFieldValue.text
-                                    val selection = inputTextFieldValue.selection
-                                    if (selection.min != selection.max) {
-                                        val newText = currentText.removeRange(selection.min, selection.max)
-                                        inputTextFieldValue = TextFieldValue(
-                                            text = newText,
-                                            selection = TextRange(selection.min)
-                                        )
-                                    } else if (selection.min > 0) {
-                                        val cursor = selection.min
-                                        val codePointBefore = Character.codePointBefore(currentText, cursor)
-                                        val charCount = Character.charCount(codePointBefore)
-                                        val newText = currentText.substring(0, cursor - charCount) + currentText.substring(cursor)
-                                        inputTextFieldValue = TextFieldValue(
-                                            text = newText,
-                                            selection = TextRange(cursor - charCount)
-                                        )
-                                    }
-                                },
-                                onStickerClick = { stickerFile ->
-                                    ChatEngine.setTyping(context, false)
-                                    ChatEngine.sendStickerMessage(
-                                        context = context,
-                                        stickerFile = stickerFile,
-                                        replyToId = replyingToMessage?.id
-                                    )
-                                    replyingToMessage = null
-                                    editingMessage = null
-                                    coroutineScope.launch {
-                                        if (reversedMessages.isNotEmpty()) {
-                                            listState.animateScrollToItem(0)
-                                        }
-                                    }
-                                }
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(lockedBottomSpaceDp)
+                )
+            }
+        }
+
+        // Independent Bottom Overlay (PopupWindow equivalent): never stacks with WindowInsets.ime
+        if (reactingMessageId != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                ChatEmojiPicker(
+                    heightDp = cachedKeyboardHeightDp,
+                    onEmojiClick = { emojiStr ->
+                        val targetId = reactingMessageId
+                        if (targetId != null) {
+                            ChatEngine.setReaction(context, targetId, emojiStr)
+                        }
+                        reactingMessageId = null
+                    },
+                    onBackspaceClick = {
+                        val targetId = reactingMessageId
+                        if (targetId != null) {
+                            ChatEngine.setReaction(context, targetId, "")
+                        }
+                        reactingMessageId = null
+                    }
+                )
+            }
+        } else if (isEmojiPickerOpen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                ChatEmojiPicker(
+                    heightDp = cachedKeyboardHeightDp,
+                    onEmojiClick = { emojiStr ->
+                        val currentText = inputTextFieldValue.text
+                        val selection = inputTextFieldValue.selection
+                        val start = selection.min
+                        val end = selection.max
+                        val newText = currentText.replaceRange(start, end, emojiStr)
+                        val newCursor = start + emojiStr.length
+                        inputTextFieldValue = TextFieldValue(
+                            text = newText,
+                            selection = TextRange(newCursor)
+                        )
+                    },
+                    onBackspaceClick = {
+                        val currentText = inputTextFieldValue.text
+                        val selection = inputTextFieldValue.selection
+                        if (selection.min != selection.max) {
+                            val newText = currentText.removeRange(selection.min, selection.max)
+                            inputTextFieldValue = TextFieldValue(
+                                text = newText,
+                                selection = TextRange(selection.min)
+                            )
+                        } else if (selection.min > 0) {
+                            val cursor = selection.min
+                            val codePointBefore = Character.codePointBefore(currentText, cursor)
+                            val charCount = Character.charCount(codePointBefore)
+                            val newText = currentText.substring(0, cursor - charCount) + currentText.substring(cursor)
+                            inputTextFieldValue = TextFieldValue(
+                                text = newText,
+                                selection = TextRange(cursor - charCount)
                             )
                         }
+                    },
+                    onStickerClick = { stickerFile ->
+                        ChatEngine.setTyping(context, false)
+                        ChatEngine.sendStickerMessage(
+                            context = context,
+                            stickerFile = stickerFile,
+                            replyToId = replyingToMessage?.id
+                        )
+                        replyingToMessage = null
+                        editingMessage = null
+                        coroutineScope.launch {
+                            if (reversedMessages.isNotEmpty()) {
+                                listState.animateScrollToItem(0)
+                            }
+                        }
                     }
-                }
+                )
             }
         }
     }
