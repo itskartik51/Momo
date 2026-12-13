@@ -1,7 +1,10 @@
 package com.personal.momo.UI_Screens.Chat
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import com.personal.momo.UI_Screens.Chat.Companion.CompanionClient
 import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +16,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 
@@ -34,6 +38,8 @@ import java.security.MessageDigest
  *       └── Updates/
  */
 object MomoStorage {
+    private val CanonicalStickerNameRegex = Regex("^STK_[0-9a-f]{64}\\.webp$")
+
     fun getMomoDir(context: Context): File {
         val mediaDirs = context.externalMediaDirs
         val base = mediaDirs.firstOrNull() ?: context.filesDir
@@ -87,6 +93,55 @@ object MomoStorage {
         return hashBytes.joinToString("") { "%02x".format(it) }
     }
 
+    fun normalizeStickerBytes(rawBytes: ByteArray): ByteArray {
+        val isWebp = rawBytes.size >= 12 &&
+            rawBytes[0] == 'R'.code.toByte() &&
+            rawBytes[1] == 'I'.code.toByte() &&
+            rawBytes[2] == 'F'.code.toByte() &&
+            rawBytes[3] == 'F'.code.toByte() &&
+            rawBytes[8] == 'W'.code.toByte() &&
+            rawBytes[9] == 'E'.code.toByte() &&
+            rawBytes[10] == 'B'.code.toByte() &&
+            rawBytes[11] == 'P'.code.toByte()
+
+        val isGif = rawBytes.size >= 6 &&
+            rawBytes[0] == 'G'.code.toByte() &&
+            rawBytes[1] == 'I'.code.toByte() &&
+            rawBytes[2] == 'F'.code.toByte()
+
+        if (isWebp || isGif) {
+            return rawBytes
+        }
+
+        return try {
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return rawBytes
+            val maxDim = 512
+            val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
+                val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+                val newW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val newH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, newW, newH, true).also {
+                    if (it != decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            val out = ByteArrayOutputStream()
+            @Suppress("DEPRECATION")
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                Bitmap.CompressFormat.WEBP
+            }
+            scaled.compress(format, 88, out)
+            scaled.recycle()
+            out.toByteArray().takeIf { it.isNotEmpty() } ?: rawBytes
+        } catch (_: Exception) {
+            rawBytes
+        }
+    }
+
     /**
      * WhatsApp-style SHA-256 deduplication:
      * Identical sticker bytes always resolve to the same STK_<hash>.webp file
@@ -103,6 +158,33 @@ object MomoStorage {
         return targetFile to stickerFileId
     }
 
+    /**
+     * Automatically converts any externally pasted sticker files inside Media/Stickers/
+     * to canonical STK_<sha256>.webp names and removes duplicates/originals so
+     * sending them later never creates a second copy.
+     */
+    fun normalizeExternalStickers(context: Context) {
+        try {
+            val stickersDir = getStickersDir(context)
+            val files = stickersDir.listFiles() ?: return
+            for (file in files) {
+                if (!file.isFile || file.name.startsWith(".") || file.name.endsWith(".tmp")) continue
+                if (file.length() <= 0L) continue
+                if (CanonicalStickerNameRegex.matches(file.name)) continue
+
+                try {
+                    val rawBytes = file.readBytes()
+                    if (rawBytes.isEmpty()) continue
+                    val normalizedBytes = normalizeStickerBytes(rawBytes)
+                    val (dedupFile, _) = saveOrGetDeduplicatedSticker(context, normalizedBytes)
+                    if (file.absolutePath != dedupFile.absolutePath && dedupFile.exists() && dedupFile.length() > 0L) {
+                        file.delete()
+                    }
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
     fun findStickerFileById(context: Context, fileId: String?): File? {
         if (fileId.isNullOrBlank()) return null
         val stickersDir = getStickersDir(context)
@@ -112,6 +194,7 @@ object MomoStorage {
     }
 
     fun getSavedStickers(context: Context): List<File> {
+        normalizeExternalStickers(context)
         val stickersDir = getStickersDir(context)
         return stickersDir.listFiles()
             ?.filter { it.isFile && !it.name.startsWith(".") && !it.name.endsWith(".tmp") && it.length() > 0L }
@@ -146,7 +229,7 @@ object MomoStorage {
         if (localPath.isNullOrBlank()) return null
 
         val directFile = File(localPath)
-        if (directFile.isAbsolute && directFile.exists() && directFile.length() > 0L) return directFile
+        if (directFile.Absolute && directFile.exists() && directFile.length() > 0L) return directFile
 
         if (CompanionSessionStore.isGuestMode) return null
 
