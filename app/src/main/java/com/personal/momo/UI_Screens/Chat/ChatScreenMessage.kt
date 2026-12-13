@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.launch
@@ -316,6 +317,7 @@ internal fun MessageBubbleRow(
     isSelected: Boolean,
     isHighlighted: Boolean,
     isSelectionMode: Boolean,
+    searchQuery: String = "",
     shouldAnimateEntry: Boolean = false,
     onEntryAnimationFinished: (String) -> Unit = {},
     isFirstInSenderGroup: Boolean = true,
@@ -669,6 +671,7 @@ internal fun MessageBubbleRow(
                                     partnerDisplayName = partnerDisplayName,
                                     bubbleShape = bubbleShape,
                                     isSelectionMode = isSelectionMode,
+                                    searchQuery = searchQuery,
                                     onToggleSelect = onToggleSelect,
                                     onReplyClick = onReplyClick,
                                     onDoubleTapReact = onDoubleTapReact
@@ -681,6 +684,7 @@ internal fun MessageBubbleRow(
                                     isStatusReply = isStatusReply,
                                     isOutgoing = isOutgoing,
                                     isSelectionMode = isSelectionMode,
+                                    searchQuery = searchQuery,
                                     isLastInGroup = isLastInGroup,
                                     formattedTime = formattedTime,
                                     myCode = myCode,
@@ -941,6 +945,7 @@ private fun BubbleMessageContent(
     isStatusReply: Boolean = false,
     isOutgoing: Boolean,
     isSelectionMode: Boolean = false,
+    searchQuery: String = "",
     isLastInGroup: Boolean,
     formattedTime: String,
     myCode: Int,
@@ -951,15 +956,24 @@ private fun BubbleMessageContent(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    var textLayoutResult by remember(message.id, message.text) {
+    var textLayoutResult by remember(message.id, message.text, searchQuery) {
         mutableStateOf<TextLayoutResult?>(null)
     }
 
     val textColor = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface
 
-    val annotatedMessageText = remember(message.text) {
+    val baseAnnotatedText = remember(message.text) {
         buildSmartMessageAnnotatedString(rawText = message.text)
+    }
+    val annotatedMessageText = remember(baseAnnotatedText, searchQuery, isOutgoing, isDarkTheme) {
+        PrefSearchManager.applySearchHighlight(
+            baseText = baseAnnotatedText,
+            query = searchQuery,
+            isOutgoing = isOutgoing,
+            isDarkTheme = isDarkTheme
+        )
     }
 
     val timeColor = if (isOutgoing)
