@@ -213,6 +213,7 @@ object ChatEngine {
 
         engineScope.launch {
             ChatRepository.init(appContext)
+            ChatScheduleManager.revealDueMessages(appContext)
             val initialCode = getMySenderCode(appContext)
             bindUserListeners(appContext, initialCode)
             listenForNetworkReconnect(appContext)
@@ -392,7 +393,8 @@ object ChatEngine {
         text: String,
         replyToId: String? = null,
         replyToText: String? = null,
-        replyToSenderId: Int? = null
+        replyToSenderId: Int? = null,
+        scheduledTimestamp: Long? = null
     ) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return
@@ -408,7 +410,7 @@ object ChatEngine {
         val myCode = getMySenderCode(appContext)
         val partnerCode = getPartnerSenderCode(appContext)
         val messageId = UUID.randomUUID().toString()
-        val timestamp = System.currentTimeMillis()
+        val timestamp = scheduledTimestamp ?: System.currentTimeMillis()
 
         val pendingMessage = ChatMessage(
             id = messageId,
@@ -894,8 +896,9 @@ object ChatEngine {
                 val bPrev = snapshot.child("bPrev").getValue(String::class.java)
                     ?: snapshot.child("blurPreview").getValue(String::class.java)
 
+                val isScheduledForFuture = timestamp > System.currentTimeMillis() + 1000L
                 val activeNow = isChatScreenActive || isCompanionGuestInChat
-                val initialDeliveryStatus = if (activeNow) 3 else 2
+                val initialDeliveryStatus = if (activeNow && !isScheduledForFuture) 3 else 2
 
                 val existingStickerFile = if (mType == 3) {
                     MomoStorage.findStickerFileById(context, fId)
@@ -934,7 +937,9 @@ object ChatEngine {
                         }
                     }
 
-                    if (!activeNow) {
+                    if (isScheduledForFuture) {
+                        ChatScheduleManager.scheduleReveal(context, timestamp)
+                    } else if (!activeNow) {
                         ChatNotificationManager.onIncomingMessage(context, myCode)
                     }
                 }
