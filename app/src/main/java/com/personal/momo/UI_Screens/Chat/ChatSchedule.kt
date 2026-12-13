@@ -268,12 +268,16 @@ object ChatScheduleManager {
         val newlyRevealed = ChatRepository.refreshVisibleMessages(appContext)
 
         if (newlyRevealed.isNotEmpty()) {
-            val activeNow = ChatEngine.isChatScreenActive()
-            if (activeNow) {
-                ChatEngine.markChatAsRead(appContext)
-            } else {
-                val myCode = ChatEngine.getMySenderCode(appContext)
-                ChatNotificationManager.onIncomingMessage(appContext, myCode)
+            val myCode = ChatEngine.getMySenderCode(appContext)
+            val hasIncomingRevealed = newlyRevealed.any { it.senderId != myCode }
+
+            if (hasIncomingRevealed) {
+                val activeNow = ChatEngine.isChatScreenActive()
+                if (activeNow) {
+                    ChatEngine.markChatAsRead(appContext)
+                } else {
+                    ChatNotificationManager.onIncomingMessage(appContext, myCode)
+                }
             }
         }
 
@@ -309,7 +313,7 @@ fun ScheduledMessagesDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val allMessages by ChatRepository.messagesFlow.collectAsState()
+    val allScheduledOutgoing by ChatRepository.scheduledMessagesFlow.collectAsState()
     var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var messagePendingDelete by remember { mutableStateOf<ChatMessage?>(null) }
 
@@ -320,8 +324,8 @@ fun ScheduledMessagesDialog(
         }
     }
 
-    val scheduledMessages = remember(allMessages, myCode, currentTimeMillis) {
-        allMessages
+    val scheduledMessages = remember(allScheduledOutgoing, myCode, currentTimeMillis) {
+        allScheduledOutgoing
             .filter { it.senderId == myCode && it.timestamp > currentTimeMillis }
             .sortedBy { it.timestamp }
     }
