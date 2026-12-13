@@ -419,6 +419,7 @@ fun ChatScreen(
         PrefProfileManager.init(context)
         PrefWallpaperManager.init(context)
         StatusEngine.startListening(context)
+        ChatScheduleManager.revealDueMessages(context)
 
         if (PrefSearchManager.consumeOpenSearchOnLaunch()) {
             selectedMessageIds = emptySet()
@@ -1126,12 +1127,10 @@ fun ChatScreen(
                                 exitSearchMode()
                             }
                             if (isEmojiPickerOpen && !isWaitingForImeToShow) {
-                                // Emoji -> Keyboard: hold slot while IME rises, subtracting osShrink per frame
                                 isWaitingForImeToHide = false
                                 isWaitingForImeToShow = true
                                 keyboardController?.show()
                             } else {
-                                // Keyboard -> Emoji: mount picker behind sliding IME, expanding synchronously
                                 isWaitingForImeToShow = false
                                 if (isKeyboardActuallyOpen) {
                                     isWaitingForImeToHide = true
@@ -1199,6 +1198,32 @@ fun ChatScreen(
                             coroutineScope.launch {
                                 if (reversedMessages.isNotEmpty()) {
                                     listState.animateScrollToItem(0)
+                                }
+                            }
+                        },
+                        onScheduleSend = {
+                            val cleanText = inputTextFieldValue.text.trim()
+                            if (cleanText.isNotEmpty() && editingMessage == null) {
+                                if (isSearchMode) {
+                                    exitSearchMode()
+                                }
+                                ChatScheduleManager.openDateTimePicker(context) { scheduledTimestamp ->
+                                    ChatEngine.setTyping(context, false)
+                                    ChatEngine.sendMessage(
+                                        context = context,
+                                        text = cleanText,
+                                        replyToId = replyingToMessage?.id,
+                                        replyToText = null,
+                                        replyToSenderId = null,
+                                        scheduledTimestamp = scheduledTimestamp
+                                    )
+                                    inputTextFieldValue = TextFieldValue("")
+                                    replyingToMessage = null
+                                    coroutineScope.launch {
+                                        if (reversedMessages.isNotEmpty()) {
+                                            listState.animateScrollToItem(0)
+                                        }
+                                    }
                                 }
                             }
                         },
