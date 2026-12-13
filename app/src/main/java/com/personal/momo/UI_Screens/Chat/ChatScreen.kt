@@ -14,6 +14,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,16 +25,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,10 +59,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -83,6 +96,8 @@ import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayerUpdate
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefWallpaperManager
+import com.personal.momo.UI_Screens.MomoPrimaryGradient
+import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,6 +110,21 @@ import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 private val DatePillBackgroundColor = Color(0xFF1B1C24).copy(alpha = 0.90f)
+
+private val ScrollToBottomDoubleChevronIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ScrollToBottomDoubleChevron",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M7.41 6.59L12 11.17l4.59-4.58L18 8l-6 6-6-6 1.41-1.41zM7.41 12.59L12 17.17l4.59-4.58L18 14l-6 6-6-6 1.41-1.41z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
 
 @Composable
 fun ChatScreen(
@@ -133,6 +163,9 @@ fun ChatScreen(
     val messagesList by ChatRepository.messagesFlow.collectAsState()
     val reversedMessages = remember(messagesList) { messagesList.asReversed() }
     val messageMap = remember(messagesList) { messagesList.associateBy { it.id } }
+    val unreadIncomingCount = remember(messagesList, myCode) {
+        messagesList.count { it.senderId != myCode && it.status < 3 }
+    }
 
     // Direct Call / VC Permission Launcher for Top Header Icons
     var pendingHeaderCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -203,6 +236,12 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
+    val showScrollToBottomButton by remember {
+        derivedStateOf {
+            reversedMessages.isNotEmpty() && listState.firstVisibleItemIndex >= 2
+        }
+    }
+
     var inputTextFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var replyingToMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -266,7 +305,6 @@ fun ChatScreen(
                 cachedKeyboardHeightDp = keyboardHeightFromInsets
                 KeyboardHeightHelper.saveKeyboardHeight(context, keyboardHeightFromInsets)
             }
-            // Keyboard has finished rising behind the held emoji picker -> release hold cleanly
             if (isWaitingForImeToShow && keyboardHeightFromInsets >= cachedKeyboardHeightDp * 0.85f) {
                 isEmojiPickerOpen = false
                 isWaitingForImeToShow = false
@@ -280,7 +318,6 @@ fun ChatScreen(
         }
     }
 
-    // Safety fallback if a floating/third-party IME doesn't report standard bottom insets
     LaunchedEffect(isWaitingForImeToShow) {
         if (isWaitingForImeToShow) {
             delay(450L)
@@ -679,7 +716,7 @@ fun ChatScreen(
         )
     }
 
-    // Single height-locked bottom slot: max(imeInset, savedKeyboardHeight) keeps input bar 100% stationary
+    // Single height-locked bottom slot: max(imeInset, savedKeyboardHeight) keeps input bar stationary
     val activePanelHeightDp = cachedKeyboardHeightDp.dp
     val bottomDockHeightDp = when {
         reactingMessageId != null || isEmojiPickerOpen -> maxOf(imeBottomDp, activePanelHeightDp)
@@ -1009,6 +1046,19 @@ fun ChatScreen(
                         .align(Alignment.TopCenter)
                         .padding(top = 8.dp)
                 )
+
+                ScrollToBottomButton(
+                    visible = showScrollToBottomButton,
+                    unreadCount = unreadIncomingCount,
+                    onClick = {
+                        coroutineScope.launch {
+                            listState.scrollToItem(0)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 13.dp, bottom = 10.dp)
+                )
             }
 
             Column(
@@ -1072,7 +1122,6 @@ fun ChatScreen(
                                 exitSearchMode()
                             }
                             if (isEmojiPickerOpen) {
-                                // Tapping text input while emoji picker is open uses Overlap Hold
                                 isWaitingForImeToHide = false
                                 isWaitingForImeToShow = true
                             }
@@ -1222,6 +1271,93 @@ fun ChatScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrollToBottomButton(
+    visible: Boolean,
+    unreadCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val buttonBgColor = if (isDarkTheme) Color(0xFF1F222B) else Color.White
+    val buttonBorderColor = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
+    val iconTint = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.85f)
+    } else {
+        Color(0xFF1C1E26).copy(alpha = 0.82f)
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(durationMillis = 150)) + scaleIn(
+            initialScale = 0.82f,
+            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+            transformOrigin = TransformOrigin.Center
+        ),
+        exit = fadeOut(animationSpec = tween(durationMillis = 120)) + scaleOut(
+            targetScale = 0.82f,
+            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+            transformOrigin = TransformOrigin.Center
+        ),
+        modifier = modifier
+    ) {
+        Box(
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier
+                    .size(38.dp)
+                    .bounceClick(scaleDown = 0.90f) {
+                        onClick()
+                    },
+                shape = CircleShape,
+                color = buttonBgColor,
+                border = BorderStroke(width = 0.8.dp, color = buttonBorderColor),
+                shadowElevation = 3.dp
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = ScrollToBottomDoubleChevronIcon,
+                        contentDescription = "Scroll to bottom",
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+
+            if (unreadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-8).dp)
+                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                        .clip(CircleShape)
+                        .background(MomoPrimaryGradient)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        lineHeight = 11.sp,
+                        style = TextStyle(
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    )
                 }
             }
         }
