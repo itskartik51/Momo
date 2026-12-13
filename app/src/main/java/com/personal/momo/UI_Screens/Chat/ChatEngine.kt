@@ -484,6 +484,14 @@ object ChatEngine {
             ChatRepository.deleteMessages(appContext, messageIds)
 
             for (msgId in messageIds) {
+                // Remove from pending delivery queue if receiver has not pulled it yet
+                database.reference
+                    .child("momo_chat")
+                    .child("messages")
+                    .child(partnerCode.toString())
+                    .child(msgId)
+                    .removeValue()
+
                 val syncQueueRef = database.reference
                     .child("momo_chat")
                     .child("sync")
