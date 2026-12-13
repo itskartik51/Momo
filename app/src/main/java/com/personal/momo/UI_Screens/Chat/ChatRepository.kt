@@ -289,6 +289,7 @@ object ChatRepository {
     private const val FILE_NAME = "momo_chat_history.json"
     private val mutex = Mutex()
 
+    private val allMessages = ArrayList<ChatMessage>()
     private val _messagesFlow = MutableStateFlow(emptyList<ChatMessage>())
     val messagesFlow: StateFlow<List<ChatMessage>> = _messagesFlow.asStateFlow()
 
@@ -298,9 +299,31 @@ object ChatRepository {
     @Volatile
     private var hasUnreadableExistingFile = false
 
+    private fun computeVisibleMessagesLocked(context: Context): List<ChatMessage> {
+        val now = System.currentTimeMillis()
+        val myCode = ChatEngine.getMySenderCode(context)
+        return allMessages.filter { msg ->
+            msg.senderId == myCode || msg.timestamp <= now
+        }
+    }
+
+    private fun publishVisibleMessagesLocked(context: Context) {
+        _messagesFlow.value = computeVisibleMessagesLocked(context)
+        val now = System.currentTimeMillis()
+        val myCode = ChatEngine.getMySenderCode(context)
+        val nextScheduledTime = allMessages
+            .firstOrNull { it.senderId != myCode && it.timestamp > now }
+            ?.timestamp
+
+        if (nextScheduledTime != null) {
+            ChatScheduleManager.scheduleReveal(context, nextScheduledTime)
+        }
+    }
+
     // [COMPANION] RAM-only state helpers for Guest mode (never touches disk)
     fun setGuestMessagesInMemory(messages: List<ChatMessage>) {
-        _messagesFlow.value = messages
+        val now = System.currentTimeMillis()
+        _messagesFlow.value = messages.filter { it.timestamp <= now }
     }
 
     fun updateGuestMessageLocalPathInMemory(messageId: String, localPath: String) {
@@ -321,6 +344,29 @@ object ChatRepository {
         if (CompanionSessionStore.isGuestMode) return
         if (isInitialized) return
         loadMessages(context.applicationContext)
+    }
+
+    suspend fun refreshVisibleMessages(context: Context): List<ChatMessage> = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext emptyList()
+        mutex.withLock {
+            val appContext = context.applicationContext
+            ensureLoadedLocked(appContext)
+            val previousIds = _messagesFlow.value.mapTo(HashSet()) { it.id }
+            val updatedVisible = computeVisibleMessagesLocked(appContext)
+            _messagesFlow.value = updatedVisible
+            updatedVisible.filter { it.id !in previousIds }
+        }
+    }
+
+    suspend fun getNextScheduledTimestamp(context: Context): Long? = withContext(Dispatchers.IO) {
+        if (CompanionSessionStore.isGuestMode) return@withContext null
+        mutex.withLock {
+            val appContext = context.applicationContext
+            ensureLoadedLocked(appContext)
+            val now = System.currentTimeMillis()
+            val myCode = ChatEngine.getMySenderCode(appContext)
+            allMessages.firstOrNull { it.senderId != myCode && it.timestamp > now }?.timestamp
+        }
     }
 
     private fun parseMessagesFromJson(content: String): ArrayList<ChatMessage> {
@@ -434,6 +480,7 @@ object ChatRepository {
         val file = File(MomoStorage.getChatDir(context), FILE_NAME)
         if (!file.exists()) {
             hasUnreadableExistingFile = false
+            allMessages.clear()
             _messagesFlow.value = emptyList()
             isInitialized = true
             return
@@ -443,6 +490,7 @@ object ChatRepository {
             val content = file.readText().trim()
             if (content.isEmpty() || content == "[]") {
                 hasUnreadableExistingFile = false
+                allMessages.clear()
                 _messagesFlow.value = emptyList()
                 isInitialized = true
                 return
@@ -469,7 +517,9 @@ object ChatRepository {
                 writeMessagesToFile(context, list)
             }
 
-            _messagesFlow.value = list
+            allMessages.clear()
+            allMessages.addAll(list)
+            publishVisibleMessagesLocked(context)
             isInitialized = true
         } catch (e: Exception) {
             e.printStackTrace()
@@ -489,16 +539,16 @@ object ChatRepository {
                 val appContext = context.applicationContext
                 val file = File(MomoStorage.getChatDir(appContext), FILE_NAME)
                 if (!file.exists() || file.length() <= 0L) {
-                    return@withLock Result.failure(Exception("Backup file not found in Chat folder"))
+                    return@withContext Result.failure(Exception("Backup file not found in Chat folder"))
                 }
                 if (!file.canRead()) {
-                    return@withLock Result.failure(SecurityException("Permission denied by Android storage"))
+                    return@withContext Result.failure(SecurityException("Permission denied by Android storage"))
                 }
 
                 val content = file.readText()
                 val importedList = parseMessagesFromJson(content)
                 if (importedList.isEmpty()) {
-                    return@withLock Result.failure(Exception("No messages found in backup file"))
+                    return@withContext Result.failure(Exception("No messages found in backup file"))
                 }
 
                 val mergedList = mergeAndSaveMessagesLocked(appContext, importedList)
@@ -541,7 +591,7 @@ object ChatRepository {
         for (msg in importedList) {
             mergedById[msg.id] = msg
         }
-        for (existing in _messagesFlow.value) {
+        for (existing in allMessages) {
             val prev = mergedById[existing.id]
             if (prev == null) {
                 mergedById[existing.id] = existing
@@ -563,7 +613,9 @@ object ChatRepository {
 
         hasUnreadableExistingFile = false
         writeMessagesToFile(appContext, finalList)
-        _messagesFlow.value = finalList
+        allMessages.clear()
+        allMessages.addAll(finalList)
+        publishVisibleMessagesLocked(appContext)
         isInitialized = true
         return finalList
     }
@@ -574,14 +626,13 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
 
-            val currentList = _messagesFlow.value.toMutableList()
             var modified = false
 
-            for (i in currentList.indices) {
-                val msg = currentList[i]
+            for (i in allMessages.indices) {
+                val msg = allMessages[i]
                 if (msg.replyToId != null && msg.replyToId.startsWith("STATUS_")) {
                     if (msg.replyToId !in activeStatusIds) {
-                        currentList[i] = msg.copy(
+                        allMessages[i] = msg.copy(
                             replyToId = null,
                             replyToText = null,
                             replyToSenderId = null
@@ -592,8 +643,8 @@ object ChatRepository {
             }
 
             if (modified) {
-                writeMessagesToFile(appContext, currentList)
-                _messagesFlow.value = currentList
+                writeMessagesToFile(appContext, allMessages)
+                publishVisibleMessagesLocked(appContext)
             }
         }
     }
@@ -613,24 +664,23 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
 
-            val currentList = _messagesFlow.value.toMutableList()
-            val existingIndex = currentList.indexOfFirst { it.id == message.id }
+            val existingIndex = allMessages.indexOfFirst { it.id == message.id }
 
             if (existingIndex >= 0) {
-                val existing = currentList[existingIndex]
+                val existing = allMessages[existingIndex]
                 val resolvedStatus = maxOf(existing.status, message.status)
                 val mergedReactions = if (message.reactions.isNotEmpty()) message.reactions else existing.reactions
-                currentList[existingIndex] = message.copy(
+                allMessages[existingIndex] = message.copy(
                     status = resolvedStatus,
                     reactions = mergedReactions
                 )
             } else {
-                currentList.add(message)
+                allMessages.add(message)
             }
 
-            currentList.sortBy { it.timestamp }
-            writeMessagesToFile(appContext, currentList)
-            _messagesFlow.value = currentList
+            allMessages.sortBy { it.timestamp }
+            writeMessagesToFile(appContext, allMessages)
+            publishVisibleMessagesLocked(appContext)
         }
     }
 
@@ -645,11 +695,10 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
 
-            val currentList = _messagesFlow.value.toMutableList()
-            val index = currentList.indexOfFirst { it.id == messageId }
+            val index = allMessages.indexOfFirst { it.id == messageId }
 
             if (index >= 0) {
-                val existing = currentList[index]
+                val existing = allMessages[index]
                 val updatedReactions = existing.reactions.toMutableMap()
 
                 if (emoji.isBlank() || updatedReactions[senderId] == emoji) {
@@ -659,9 +708,9 @@ object ChatRepository {
                 }
 
                 if (updatedReactions != existing.reactions) {
-                    currentList[index] = existing.copy(reactions = updatedReactions)
-                    writeMessagesToFile(appContext, currentList)
-                    _messagesFlow.value = currentList
+                    allMessages[index] = existing.copy(reactions = updatedReactions)
+                    writeMessagesToFile(appContext, allMessages)
+                    publishVisibleMessagesLocked(appContext)
                 }
                 true
             } else {
@@ -676,15 +725,14 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
 
-            val currentList = _messagesFlow.value.toMutableList()
-            val index = currentList.indexOfFirst { it.id == messageId }
+            val index = allMessages.indexOfFirst { it.id == messageId }
 
             if (index >= 0) {
-                val existing = currentList[index]
+                val existing = allMessages[index]
                 if (existing.text != newText) {
-                    currentList[index] = existing.copy(text = newText)
-                    writeMessagesToFile(appContext, currentList)
-                    _messagesFlow.value = currentList
+                    allMessages[index] = existing.copy(text = newText)
+                    writeMessagesToFile(appContext, allMessages)
+                    publishVisibleMessagesLocked(appContext)
                 }
                 true
             } else {
@@ -699,15 +747,14 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
 
-            val currentList = _messagesFlow.value.toMutableList()
-            val index = currentList.indexOfFirst { it.id == messageId }
+            val index = allMessages.indexOfFirst { it.id == messageId }
 
             if (index >= 0) {
-                val existing = currentList[index]
+                val existing = allMessages[index]
                 if (newStatus > existing.status) {
-                    currentList[index] = existing.copy(status = newStatus)
-                    writeMessagesToFile(appContext, currentList)
-                    _messagesFlow.value = currentList
+                    allMessages[index] = existing.copy(status = newStatus)
+                    writeMessagesToFile(appContext, allMessages)
+                    publishVisibleMessagesLocked(appContext)
                 }
                 true
             } else {
@@ -728,14 +775,13 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
 
-            val currentList = _messagesFlow.value.toMutableList()
-            val wasRemoved = currentList.removeAll { it.id in messageIds }
+            val wasRemoved = allMessages.removeAll { it.id in messageIds }
 
             var quotesPurged = false
-            for (i in currentList.indices) {
-                val msg = currentList[i]
+            for (i in allMessages.indices) {
+                val msg = allMessages[i]
                 if (msg.replyToId != null && msg.replyToId in messageIds) {
-                    currentList[i] = msg.copy(
+                    allMessages[i] = msg.copy(
                         replyToId = null,
                         replyToText = null,
                         replyToSenderId = null
@@ -745,8 +791,8 @@ object ChatRepository {
             }
 
             if (wasRemoved || quotesPurged) {
-                writeMessagesToFile(appContext, currentList)
-                _messagesFlow.value = currentList
+                writeMessagesToFile(appContext, allMessages)
+                publishVisibleMessagesLocked(appContext)
             }
         }
     }
@@ -754,7 +800,7 @@ object ChatRepository {
     suspend fun getPendingMessages(): List<ChatMessage> = withContext(Dispatchers.IO) {
         if (CompanionSessionStore.isGuestMode) return@withContext emptyList()
         mutex.withLock {
-            _messagesFlow.value.filter { it.status == 0 }
+            allMessages.filter { it.status == 0 }
         }
     }
 
@@ -764,22 +810,22 @@ object ChatRepository {
             val appContext = context.applicationContext
             ensureLoadedLocked(appContext)
 
-            val currentList = _messagesFlow.value.toMutableList()
+            val now = System.currentTimeMillis()
             val updatedMessageIds = mutableListOf<String>()
             var hasModifications = false
 
-            for (i in currentList.indices) {
-                val msg = currentList[i]
-                if (msg.senderId != mySenderId && msg.status < 3) {
-                    currentList[i] = msg.copy(status = 3)
+            for (i in allMessages.indices) {
+                val msg = allMessages[i]
+                if (msg.senderId != mySenderId && msg.status < 3 && msg.timestamp <= now) {
+                    allMessages[i] = msg.copy(status = 3)
                     updatedMessageIds.add(msg.id)
                     hasModifications = true
                 }
             }
 
             if (hasModifications) {
-                writeMessagesToFile(appContext, currentList)
-                _messagesFlow.value = currentList
+                writeMessagesToFile(appContext, allMessages)
+                publishVisibleMessagesLocked(appContext)
             }
             updatedMessageIds
         }
