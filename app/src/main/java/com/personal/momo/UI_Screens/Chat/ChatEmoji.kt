@@ -14,8 +14,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,7 +57,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.PlatformTextStyle
@@ -472,7 +469,6 @@ private fun requestAllFilesAccess(context: Context) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatEmojiPicker(
     heightDp: Float,
@@ -483,7 +479,6 @@ fun ChatEmojiPicker(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
-    val configuration = LocalConfiguration.current
 
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val pickerBgColor = if (isDarkTheme) Color(0xFF12141A) else MaterialTheme.colorScheme.surface
@@ -506,12 +501,6 @@ fun ChatEmojiPicker(
 
     val emojiListState = rememberLazyListState(initialFirstVisibleItemIndex = 0)
     val stickerLoader = remember(context) { MediaRenderCache.getStickerImageLoader(context) }
-
-    // Exact WhatsApp density & larger emoji size: 9 emojis per row filling each cell cleanly
-    val screenWidth = configuration.screenWidthDp.dp
-    val emojiItemSlotWidth = remember(screenWidth) {
-        ((screenWidth - 12.dp) / 9f).coerceAtLeast(32.dp)
-    }
 
     suspend fun reloadStickersFromFolder() {
         val loaded = withContext(Dispatchers.IO) {
@@ -682,7 +671,7 @@ fun ChatEmojiPicker(
             }
         }
 
-        // 2. Swipeable Content Area (Page 0 = WhatsApp-sized Emojis, Page 1 = 5-column Stickers)
+        // 2. Swipeable Content Area (Page 0 = Exact 9-column WhatsApp Emojis, Page 1 = 5-column Stickers)
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
@@ -707,15 +696,80 @@ fun ChatEmojiPicker(
                             )
 
                             if (recentEmojis.isNotEmpty()) {
-                                FlowRow(
+                                val recentRows = remember(recentEmojis) { recentEmojis.chunked(9) }
+                                recentRows.forEach { rowEmojis ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        rowEmojis.forEach { emojiStr ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .bounceClick(scaleDown = 0.88f) {
+                                                        onEmojiClick(emojiStr)
+                                                        RecentEmojiHelper.recordEmoji(context, emojiStr)
+                                                        recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = emojiStr,
+                                                    fontSize = 28.sp,
+                                                    textAlign = TextAlign.Center,
+                                                    style = TextStyle(
+                                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        val emptySlots = 9 - rowEmojis.size
+                                        repeat(emptySlots) {
+                                            Spacer(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "No recent emojis",
+                                    fontSize = 12.sp,
+                                    color = iconInactiveTint.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    itemsIndexed(CuratedCategories, key = { _, cat -> cat.title }) { _, category ->
+                        val categoryRows = remember(category.emojis) { category.emojis.chunked(9) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = category.title,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = iconInactiveTint,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 5.dp, start = 4.dp)
+                            )
+
+                            categoryRows.forEach { rowEmojis ->
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    maxItemsInEachRow = 9,
-                                    horizontalArrangement = Arrangement.Start
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    recentEmojis.forEach { emojiStr ->
+                                    rowEmojis.forEach { emojiStr ->
                                         Box(
                                             modifier = Modifier
-                                                .size(emojiItemSlotWidth)
+                                                .weight(1f)
+                                                .aspectRatio(1f)
                                                 .bounceClick(scaleDown = 0.88f) {
                                                     onEmojiClick(emojiStr)
                                                     RecentEmojiHelper.recordEmoji(context, emojiStr)
@@ -733,55 +787,12 @@ fun ChatEmojiPicker(
                                             )
                                         }
                                     }
-                                }
-                            } else {
-                                Text(
-                                    text = "No recent emojis",
-                                    fontSize = 12.sp,
-                                    color = iconInactiveTint.copy(alpha = 0.75f),
-                                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 10.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    itemsIndexed(CuratedCategories, key = { _, cat -> cat.title }) { _, category ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                        ) {
-                            Text(
-                                text = category.title,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = iconInactiveTint,
-                                modifier = Modifier.padding(top = 10.dp, bottom = 5.dp, start = 4.dp)
-                            )
-
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                maxItemsInEachRow = 9,
-                                horizontalArrangement = Arrangement.Start
-                            ) {
-                                category.emojis.forEach { emojiStr ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(emojiItemSlotWidth)
-                                            .bounceClick(scaleDown = 0.88f) {
-                                                onEmojiClick(emojiStr)
-                                                RecentEmojiHelper.recordEmoji(context, emojiStr)
-                                                recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = emojiStr,
-                                            fontSize = 28.sp,
-                                            textAlign = TextAlign.Center,
-                                            style = TextStyle(
-                                                platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                            )
+                                    val emptySlots = 9 - rowEmojis.size
+                                    repeat(emptySlots) {
+                                        Spacer(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .aspectRatio(1f)
                                         )
                                     }
                                 }
