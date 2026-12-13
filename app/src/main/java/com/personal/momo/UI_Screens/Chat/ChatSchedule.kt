@@ -6,6 +6,8 @@ import android.app.DatePickerDialog
 import android.app.PendingIntent
 import android.app.TimePickerDialog
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -475,6 +477,7 @@ private fun ScheduledMessageCard(
     message: ChatMessage,
     onDeleteClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val formattedDateTime = remember(message.timestamp) {
         formatScheduledDateTime(message.timestamp)
     }
@@ -553,19 +556,43 @@ private fun ScheduledMessageCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            EmojiText(
-                text = previewContent,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                color = Color.White.copy(alpha = 0.94f),
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .bounceClick(scaleDown = 0.97f) {
+                        val fullTextToCopy = message.text.ifBlank { previewContent }
+                        copyScheduledTextToClipboard(context, fullTextToCopy)
+                    }
+                    .padding(vertical = 2.dp)
+            ) {
+                EmojiText(
+                    text = previewContent,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    color = Color.White.copy(alpha = 0.94f),
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
                 )
-            )
+            }
         }
     }
+}
+
+private fun copyScheduledTextToClipboard(context: Context, text: String) {
+    if (text.isBlank()) return
+    try {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = ClipData.newPlainText("Scheduled Message", text)
+        clipboard?.setPrimaryClip(clip)
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            Toast.makeText(context.applicationContext, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+        }
+    } catch (_: Exception) {}
 }
 
 @Composable
