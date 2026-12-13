@@ -35,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +59,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -217,7 +221,37 @@ internal fun ChatInputBar(
     val keyboardController = LocalSoftwareKeyboardController.current
     val (inputSurfaceColor, inputBorderColor) = rememberAdaptiveInputColors()
 
-    // Enables Gboard / keyboard rich-content (stickers & GIFs) and auto-sends immediately
+    // Compose 1.7 TextFieldState is required so EditorInfo advertises image/* MIME types to Gboard
+    val textFieldState = rememberTextFieldState(initialText = textFieldValue.text)
+
+    LaunchedEffect(textFieldValue) {
+        val currentStateText = textFieldState.text.toString()
+        val currentSelection = textFieldState.selection
+        if (currentStateText != textFieldValue.text || currentSelection != textFieldValue.selection) {
+            textFieldState.edit {
+                replace(0, length, textFieldValue.text)
+                val safeStart = textFieldValue.selection.start.coerceIn(0, length)
+                val safeEnd = textFieldValue.selection.end.coerceIn(0, length)
+                selection = TextRange(safeStart, safeEnd)
+            }
+        }
+    }
+
+    LaunchedEffect(textFieldState) {
+        snapshotFlow { textFieldState.text.toString() to textFieldState.selection }
+            .collect { (newText, newSel) ->
+                if (newText != textFieldValue.text || newSel != textFieldValue.selection) {
+                    onTextFieldValueChange(
+                        TextFieldValue(
+                            text = newText,
+                            selection = newSel
+                        )
+                    )
+                }
+            }
+    }
+
+    // Receives stickers/GIFs inserted directly from Gboard and sends them immediately
     val stickerContentReceiver = remember(context, onStickerReceived) {
         ReceiveContentListener { transferableContent ->
             if (!transferableContent.hasMediaType(MediaType.Image)) {
@@ -354,8 +388,7 @@ internal fun ChatInputBar(
                     }
 
                     BasicTextField(
-                        value = textFieldValue,
-                        onValueChange = onTextFieldValueChange,
+                        state = textFieldState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
@@ -368,10 +401,11 @@ internal fun ChatInputBar(
                         ),
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Sentences,
-                            autoCorrect = true,
+                            autoCorrectEnabled = true,
                             keyboardType = KeyboardType.Text,
                             imeAction = ImeAction.Default
                         ),
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary)
                     )
 
