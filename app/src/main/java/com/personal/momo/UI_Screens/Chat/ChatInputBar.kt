@@ -9,7 +9,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.MediaType
 import androidx.compose.foundation.content.ReceiveContentListener
@@ -55,6 +54,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -106,31 +106,35 @@ private val InputKeyboardIcon: ImageVector by lazy {
     ).build()
 }
 
-private val GalleryIcon: ImageVector by lazy {
+private val AttachClipIcon: ImageVector by lazy {
     ImageVector.Builder(
-        name = "Gallery",
+        name = "AttachClip",
         defaultWidth = 24.dp,
         defaultHeight = 24.dp,
         viewportWidth = 24f,
         viewportHeight = 24f
-    ).addPath(
-        pathData = PathParser().parsePathString(
-            "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"
-        ).toNodes(),
-        fill = SolidColor(Color.White)
-    ).build()
+    ).apply {
+        group(rotate = 45f, pivotX = 12f, pivotY = 12f) {
+            addPath(
+                pathData = PathParser().parsePathString(
+                    "M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z"
+                ).toNodes(),
+                fill = SolidColor(Color.White)
+            )
+        }
+    }.build()
 }
 
-private val CameraIcon: ImageVector by lazy {
+private val CameraOutlinedIcon: ImageVector by lazy {
     ImageVector.Builder(
-        name = "Camera",
+        name = "CameraOutlined",
         defaultWidth = 24.dp,
         defaultHeight = 24.dp,
         viewportWidth = 24f,
         viewportHeight = 24f
     ).addPath(
         pathData = PathParser().parsePathString(
-            "M12 12m-3.2 0a3.2 3.2 0 1 0 6.4 0a3.2 3.2 0 1 0 -6.4 0 M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"
+            "M20 4h-3.17L15 2H9L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V6h4.05l1.83-2h4.24l1.83 2H20v12zM12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5zm0 8c-1.65 0-3-1.35-3-3s1.35-3 3-3 3 1.35 3 3-1.35 3-3 3z"
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).build()
@@ -185,14 +189,14 @@ private val InputPlayIcon: ImageVector by lazy {
 private fun rememberAdaptiveInputColors(): Pair<Color, Color> {
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val containerColor = if (isDarkTheme) {
-        Color(0xFF171922)
+        Color(0xFF1F222B)
     } else {
-        MaterialTheme.colorScheme.surface
+        Color(0xFFF0F2F5)
     }
     val borderColor = if (isDarkTheme) {
-        Color(0xFF262936)
+        Color(0xFF2B2F3C)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     }
     return containerColor to borderColor
 }
@@ -219,7 +223,7 @@ internal fun ChatInputBar(
     val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    val (inputSurfaceColor, inputBorderColor) = rememberAdaptiveInputColors()
+    val (inputSurfaceColor, _) = rememberAdaptiveInputColors()
 
     // Compose 1.7 TextFieldState is required so EditorInfo advertises image/* MIME types to Gboard
     val textFieldState = rememberTextFieldState(initialText = textFieldValue.text)
@@ -323,23 +327,19 @@ internal fun ChatInputBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Single borderless WhatsApp-style capsule
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp, max = 120.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(inputSurfaceColor)
-                    .border(
-                        width = 1.dp,
-                        color = inputBorderColor,
-                        shape = RoundedCornerShape(24.dp)
-                    )
                     .padding(
-                        start = 12.dp,
-                        end = if (textFieldValue.text.isEmpty() && editingMessage == null) 14.dp else 16.dp,
+                        start = 10.dp,
+                        end = if (textFieldValue.text.isEmpty() && editingMessage == null) 12.dp else 16.dp,
                         top = 7.dp,
                         bottom = 7.dp
                     ),
@@ -350,13 +350,8 @@ internal fun ChatInputBar(
                         .size(34.dp)
                         .clip(CircleShape)
                         .bounceClick(scaleDown = 0.90f) {
-                            if (isEmojiPickerOpen) {
-                                onToggleEmojiPicker()
-                                focusRequester.requestFocus()
-                            } else {
-                                focusRequester.requestFocus()
-                                onToggleEmojiPicker()
-                            }
+                            focusRequester.requestFocus()
+                            onToggleEmojiPicker()
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -368,7 +363,7 @@ internal fun ChatInputBar(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Box(
                     modifier = Modifier
@@ -426,43 +421,47 @@ internal fun ChatInputBar(
                 }
 
                 if (textFieldValue.text.isEmpty() && editingMessage == null) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
 
-                    Icon(
-                        imageVector = GalleryIcon,
-                        contentDescription = "Gallery",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.74f),
+                    Box(
                         modifier = Modifier
-                            .size(23.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .bounceClick(scaleDown = 0.90f) {
                                 onGalleryClick()
-                            }
-                    )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = AttachClipIcon,
+                            contentDescription = "Attach Media",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
 
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
 
-                    Icon(
-                        imageVector = CameraIcon,
-                        contentDescription = "Camera",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.74f),
+                    Box(
                         modifier = Modifier
-                            .size(23.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .bounceClick(scaleDown = 0.90f) {
                                 onCameraClick()
-                            }
-                    )
-
-                    Spacer(modifier = Modifier.width(2.dp))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = CameraOutlinedIcon,
+                            contentDescription = "Camera",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(7.dp))
 
             Box(
                 modifier = Modifier
@@ -497,11 +496,11 @@ private fun EditPreviewBar(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
-        shape = RoundedCornerShape(12.dp),
+            .padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+        shape = RoundedCornerShape(14.dp),
         color = inputSurfaceColor,
         border = BorderStroke(
-            width = 1.dp,
+            width = 0.8.dp,
             color = inputBorderColor
         )
     ) {
@@ -633,11 +632,11 @@ private fun ReplyPreviewBar(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
-        shape = RoundedCornerShape(12.dp),
+            .padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+        shape = RoundedCornerShape(14.dp),
         color = inputSurfaceColor,
         border = BorderStroke(
-            width = 1.dp,
+            width = 0.8.dp,
             color = inputBorderColor
         )
     ) {
