@@ -1,6 +1,7 @@
 package com.personal.momo.UI_Screens.Chat
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -233,6 +235,7 @@ internal fun ChatInputBar(
     onGalleryClick: () -> Unit,
     onStickerReceived: (Uri) -> Unit = {},
     onScheduleSend: () -> Unit = {},
+    onOpenScheduledMessages: () -> Unit = {},
     onSend: () -> Unit
 ) {
     val context = LocalContext.current
@@ -310,6 +313,7 @@ internal fun ChatInputBar(
     }
 
     var isSendPressed by remember { mutableStateOf(false) }
+    var lastEmptyTapElapsedMs by remember { mutableLongStateOf(0L) }
     val sendButtonScale by animateFloatAsState(
         targetValue = if (isSendPressed) 0.94f else 1f,
         animationSpec = spring(
@@ -489,7 +493,9 @@ internal fun ChatInputBar(
 
             Spacer(modifier = Modifier.width(7.dp))
 
-            // Send Button: Tap = immediate send, 1.0s Hold (zero vibration) = Schedule Date & Time Picker
+            // Send Button:
+            // - Non-empty input: Tap = immediate send, 1.0s Hold (no vibration) = Schedule Picker
+            // - Empty input: Double tap within 350ms = Open Scheduled Messages popup
             Box(
                 modifier = Modifier
                     .size(48.dp)
@@ -503,7 +509,9 @@ internal fun ChatInputBar(
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             isSendPressed = true
-                            val canSchedule = editingMessage == null && textFieldValue.text.trim().isNotEmpty()
+                            val hasTypedText = textFieldValue.text.trim().isNotEmpty()
+                            val isEditing = editingMessage != null
+                            val canSchedule = !isEditing && hasTypedText
                             var holdTriggered = false
 
                             val holdJob = if (canSchedule) {
@@ -522,7 +530,18 @@ internal fun ChatInputBar(
                             isSendPressed = false
 
                             if (up != null && !holdTriggered) {
-                                onSend()
+                                if (!hasTypedText && !isEditing) {
+                                    val nowElapsed = SystemClock.elapsedRealtime()
+                                    if (lastEmptyTapElapsedMs > 0L && (nowElapsed - lastEmptyTapElapsedMs) <= 350L) {
+                                        lastEmptyTapElapsedMs = 0L
+                                        onOpenScheduledMessages()
+                                    } else {
+                                        lastEmptyTapElapsedMs = nowElapsed
+                                    }
+                                } else {
+                                    lastEmptyTapElapsedMs = 0L
+                                    onSend()
+                                }
                             }
                         }
                     },
