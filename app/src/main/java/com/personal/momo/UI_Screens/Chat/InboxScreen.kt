@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +102,21 @@ private val InboxPendingClockIcon: ImageVector by lazy {
     ).addPath(
         pathData = PathParser().parsePathString(
             "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val InboxStickerIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "InboxStickerIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M18.5 3h-13C4.12 3 3 4.12 3 5.5v13C3 19.88 4.12 21 5.5 21H14l7-7V5.5C21 4.12 19.88 3 18.5 3zM9 9.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5-1.5-.67-1.5-1.5.67-1.5 1.5-1.5zm3 6.5c-1.84 0-3.41-1.08-4.13-2.64h8.26c-.72 1.56-2.29 2.64-4.13 2.64zm3-3.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-1.5 6.75V15c0-.83.67-1.5 1.5-1.5h4.25L13.5 19.25z"
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).build()
@@ -280,6 +296,7 @@ fun InboxScreen(
     }
 
     val lastMsg = messages.lastOrNull()
+    val isLastMsgSticker = lastMsg?.mediaType == 3
     val lastMessageText = remember(lastMsg) {
         if (lastMsg == null) {
             "Tap to start chatting"
@@ -287,6 +304,8 @@ fun InboxScreen(
             if (lastMsg.text.isNotBlank()) "📷 ${lastMsg.text}" else "📷 Photo"
         } else if (lastMsg.mediaType == 2) {
             if (lastMsg.text.isNotBlank()) "🎥 ${lastMsg.text}" else "🎥 Video"
+        } else if (lastMsg.mediaType == 3) {
+            "Sticker"
         } else {
             lastMsg.text.ifBlank { "Tap to start chatting" }
         }
@@ -323,28 +342,50 @@ fun InboxScreen(
                     maxLines = 1
                 )
 
-                ChatPreferenceMenuAction(
-                    onOptionSelected = { option ->
-                        when (option) {
-                            ChatPreferenceOption.MESSAGE_COUNT -> {
-                                showMessageCountDialog = true
-                            }
-                            ChatPreferenceOption.NOTIFICATION -> {
-                                showNotificationDialog = true
-                            }
-                            ChatPreferenceOption.BACKGROUND -> {
-                                showBackgroundDialog = true
-                            }
-                            ChatPreferenceOption.EDIT_NAME -> {
-                                showEditNameDialog = true
-                            }
-                            ChatPreferenceOption.PROFILE -> {
-                                showProfileDialog = true
-                            }
-                            else -> {}
-                        }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .bounceClick(scaleDown = 0.94f) {
+                                // Dummy search icon
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Search",
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
-                )
+
+                    ChatPreferenceMenuAction(
+                        onOptionSelected = { option ->
+                            when (option) {
+                                ChatPreferenceOption.MESSAGE_COUNT -> {
+                                    showMessageCountDialog = true
+                                }
+                                ChatPreferenceOption.NOTIFICATION -> {
+                                    showNotificationDialog = true
+                                }
+                                ChatPreferenceOption.BACKGROUND -> {
+                                    showBackgroundDialog = true
+                                }
+                                ChatPreferenceOption.EDIT_NAME -> {
+                                    showEditNameDialog = true
+                                }
+                                ChatPreferenceOption.PROFILE -> {
+                                    showProfileDialog = true
+                                }
+                                else -> {}
+                            }
+                        }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -387,6 +428,7 @@ fun InboxScreen(
                 avatarUrl = effectiveAvatarUrl,
                 partnerStatuses = partnerStatuses,
                 lastMessage = lastMessageText,
+                isStickerLastMessage = isLastMsgSticker,
                 timestamp = lastTimestamp,
                 isOutgoing = isOutgoing,
                 deliveryStatus = deliveryStatus,
@@ -618,6 +660,7 @@ private fun InboxChatRow(
     avatarUrl: String?,
     partnerStatuses: List<StatusItem>,
     lastMessage: String,
+    isStickerLastMessage: Boolean = false,
     timestamp: Long,
     isOutgoing: Boolean,
     deliveryStatus: Int,
@@ -628,6 +671,11 @@ private fun InboxChatRow(
 ) {
     val formattedTime = remember(timestamp) {
         formatChatTimestamp(timestamp)
+    }
+    val subtitleColor = if (unreadCount > 0) {
+        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
     }
 
     Surface(
@@ -732,14 +780,21 @@ private fun InboxChatRow(
                             Spacer(modifier = Modifier.width(5.dp))
                         }
 
+                        if (isStickerLastMessage) {
+                            Icon(
+                                imageVector = InboxStickerIcon,
+                                contentDescription = "Sticker",
+                                tint = subtitleColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+
                         EmojiText(
                             text = lastMessage,
                             fontSize = 14.5.sp,
                             fontWeight = if (unreadCount > 0) FontWeight.Medium else FontWeight.Normal,
-                            color = if (unreadCount > 0)
-                                MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f)
-                            else
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            color = subtitleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = TextStyle(
