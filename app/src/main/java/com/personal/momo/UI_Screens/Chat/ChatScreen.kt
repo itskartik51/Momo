@@ -3,10 +3,8 @@ package com.personal.momo.UI_Screens.Chat
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
-import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -26,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -43,6 +42,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -207,8 +207,14 @@ fun ChatScreen(
     var replyingToMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
+    // WhatsApp-style Overlap Hold & exact IME height locking state
     var isEmojiPickerOpen by rememberSaveable { mutableStateOf(false) }
-    var isSwitchingToEmoji by remember { mutableStateOf(false) }
+    var isWaitingForImeToShow by remember { mutableStateOf(false) }
+    var isWaitingForImeToHide by remember { mutableStateOf(false) }
+    var cachedKeyboardHeightDp by remember {
+        mutableFloatStateOf(KeyboardHeightHelper.getCachedKeyboardHeight(context))
+    }
+
     var reactingMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingReactionsMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
@@ -247,7 +253,58 @@ fun ChatScreen(
     val imeBottom = WindowInsets.ime.getBottom(density)
     val navBarsBottom = WindowInsets.navigationBars.getBottom(density)
     val imeBottomDp = with(density) { imeBottom.toDp() }
-    val bottomInsetDp = with(density) { maxOf(imeBottom, navBarsBottom).toDp() }
+    val navBarsBottomDp = with(density) { navBarsBottom.toDp() }
+    val isKeyboardActuallyOpen = imeBottom > navBarsBottom + with(density) { 120.dp.roundToPx() }
+
+    // Synchronize exact WindowInsets.ime height & manage Overlap Hold transitions
+    LaunchedEffect(imeBottomDp, navBarsBottomDp) {
+        val keyboardHeightFromInsets = imeBottomDp.value
+        val minKeyboardThreshold = navBarsBottomDp.value + 120f
+
+        if (keyboardHeightFromInsets > minKeyboardThreshold) {
+            if (cachedKeyboardHeightDp != keyboardHeightFromInsets) {
+                cachedKeyboardHeightDp = keyboardHeightFromInsets
+                KeyboardHeightHelper.saveKeyboardHeight(context, keyboardHeightFromInsets)
+            }
+            // Keyboard has finished rising behind the held emoji picker -> release hold cleanly
+            if (isWaitingForImeToShow && keyboardHeightFromInsets >= cachedKeyboardHeightDp * 0.85f) {
+                isEmojiPickerOpen = false
+                isWaitingForImeToShow = false
+            } else if (!isWaitingForImeToHide && !isWaitingForImeToShow && isEmojiPickerOpen) {
+                isEmojiPickerOpen = false
+            }
+        } else if (imeBottom <= navBarsBottom + with(density) { 16.dp.roundToPx() }) {
+            if (isWaitingForImeToHide) {
+                isWaitingForImeToHide = false
+            }
+        }
+    }
+
+    // Safety fallback if a floating/third-party IME doesn't report standard bottom insets
+    LaunchedEffect(isWaitingForImeToShow) {
+        if (isWaitingForImeToShow) {
+            delay(450L)
+            if (isWaitingForImeToShow) {
+                isEmojiPickerOpen = false
+                isWaitingForImeToShow = false
+            }
+        }
+    }
+
+    LaunchedEffect(isWaitingForImeToHide) {
+        if (isWaitingForImeToHide) {
+            delay(450L)
+            if (isWaitingForImeToHide) {
+                isWaitingForImeToHide = false
+            }
+        }
+    }
+
+    fun closeEmojiPickerImmediately() {
+        isWaitingForImeToShow = false
+        isWaitingForImeToHide = false
+        isEmojiPickerOpen = false
+    }
 
     fun scrollToAndHighlightMessage(targetMessageId: String, forceScrollEvenIfVisible: Boolean = false) {
         val targetIndex = reversedMessages.indexOfFirst { it.id == targetMessageId }
@@ -285,39 +342,6 @@ fun ChatScreen(
         highlightedMessageId = null
         focusManager.clearFocus()
         keyboardController?.hide()
-    }
-
-    DisposableEffect(view) {
-        val listener = ViewTreeObserver.OnGlobalLayoutListener {
-            val rect = Rect()
-            view.getWindowVisibleDisplayFrame(rect)
-            val screenHeight = view.rootView.height
-            val keypadHeight = screenHeight - rect.bottom
-            if (keypadHeight > screenHeight * 0.15) {
-                val keyboardDp = keypadHeight / density.density
-                KeyboardHeightHelper.saveKeyboardHeight(context, keyboardDp)
-                if (!isSwitchingToEmoji && isEmojiPickerOpen) {
-                    isEmojiPickerOpen = false
-                }
-            } else {
-                isSwitchingToEmoji = false
-            }
-        }
-        view.viewTreeObserver.addOnGlobalLayoutListener(listener)
-        onDispose {
-            view.viewTreeObserver.removeOnGlobalLayoutListener(listener)
-        }
-    }
-
-    LaunchedEffect(imeBottomDp) {
-        if (imeBottomDp > 120.dp) {
-            KeyboardHeightHelper.saveKeyboardHeight(context, imeBottomDp.value)
-            if (!isSwitchingToEmoji && isEmojiPickerOpen) {
-                isEmojiPickerOpen = false
-            }
-        } else if (imeBottomDp <= 20.dp) {
-            isSwitchingToEmoji = false
-        }
     }
 
     val stickyTopDateLabel by remember(reversedMessages, density) {
@@ -373,7 +397,7 @@ fun ChatScreen(
         if (PrefSearchManager.consumeOpenSearchOnLaunch()) {
             selectedMessageIds = emptySet()
             reactingMessageId = null
-            isEmojiPickerOpen = false
+            closeEmojiPickerImmediately()
             isSearchMode = true
             searchQuery = ""
             currentMatchIndex = 0
@@ -536,7 +560,7 @@ fun ChatScreen(
                 reactingMessageId = null
             }
             isEmojiPickerOpen -> {
-                isEmojiPickerOpen = false
+                closeEmojiPickerImmediately()
             }
             viewingSingleStatus != null -> {
                 viewingSingleStatus = null
@@ -653,6 +677,13 @@ fun ChatScreen(
             },
             onDismiss = { viewingReactionsMessage = null }
         )
+    }
+
+    // Single height-locked bottom slot: max(imeInset, savedKeyboardHeight) keeps input bar 100% stationary
+    val activePanelHeightDp = cachedKeyboardHeightDp.dp
+    val bottomDockHeightDp = when {
+        reactingMessageId != null || isEmojiPickerOpen -> maxOf(imeBottomDp, activePanelHeightDp)
+        else -> maxOf(imeBottomDp, navBarsBottomDp)
     }
 
     Box(
@@ -803,7 +834,7 @@ fun ChatScreen(
                                 reactingMessageId = null
                             }
                             if (isEmojiPickerOpen) {
-                                isEmojiPickerOpen = false
+                                closeEmojiPickerImmediately()
                             }
                             focusManager.clearFocus()
                             keyboardController?.hide()
@@ -933,8 +964,7 @@ fun ChatScreen(
                                     if (isSearchMode) {
                                         exitSearchMode()
                                     }
-                                    isSwitchingToEmoji = false
-                                    isEmojiPickerOpen = false
+                                    closeEmojiPickerImmediately()
                                     reactingMessageId = targetId
 
                                     coroutineScope.launch {
@@ -943,8 +973,7 @@ fun ChatScreen(
                                             val listItemIndex = targetIndex + 1
                                             val visibleInfo = listState.layoutInfo.visibleItemsInfo.find { it.index == listItemIndex }
                                             if (visibleInfo != null) {
-                                                val keyboardHeightDp = KeyboardHeightHelper.getCachedKeyboardHeight(context)
-                                                val pickerTotalHeightPx = with(density) { (keyboardHeightDp + 48f).dp.roundToPx() }
+                                                val pickerTotalHeightPx = with(density) { (cachedKeyboardHeightDp + 48f).dp.roundToPx() }
                                                 val currentBottomInsetPx = maxOf(imeBottom, navBarsBottom)
                                                 val deltaHeightPx = (pickerTotalHeightPx - currentBottomInsetPx).coerceAtLeast(0)
 
@@ -983,57 +1012,69 @@ fun ChatScreen(
             }
 
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = if (isEmojiPickerOpen || reactingMessageId != null) 0.dp else bottomInsetDp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 if (reactingMessageId != null) {
                     ReactionPickerHeader(
                         onCancel = { reactingMessageId = null }
                     )
 
-                    ChatEmojiPicker(
-                        heightDp = KeyboardHeightHelper.getCachedKeyboardHeight(context),
-                        onEmojiClick = { emojiStr ->
-                            val targetId = reactingMessageId
-                            if (targetId != null) {
-                                ChatEngine.setReaction(context, targetId, emojiStr)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(bottomDockHeightDp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        ChatEmojiPicker(
+                            heightDp = cachedKeyboardHeightDp,
+                            onEmojiClick = { emojiStr ->
+                                val targetId = reactingMessageId
+                                if (targetId != null) {
+                                    ChatEngine.setReaction(context, targetId, emojiStr)
+                                }
+                                reactingMessageId = null
+                            },
+                            onBackspaceClick = {
+                                val targetId = reactingMessageId
+                                if (targetId != null) {
+                                    ChatEngine.setReaction(context, targetId, "")
+                                }
+                                reactingMessageId = null
                             }
-                            reactingMessageId = null
-                        },
-                        onBackspaceClick = {
-                            val targetId = reactingMessageId
-                            if (targetId != null) {
-                                ChatEngine.setReaction(context, targetId, "")
-                            }
-                            reactingMessageId = null
-                        }
-                    )
+                        )
+                    }
                 } else {
                     ChatInputBar(
                         textFieldValue = inputTextFieldValue,
                         onTextFieldValueChange = { inputTextFieldValue = it },
-                        isEmojiPickerOpen = isEmojiPickerOpen,
+                        isEmojiPickerOpen = isEmojiPickerOpen && !isWaitingForImeToShow,
                         onToggleEmojiPicker = {
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
-                            if (isEmojiPickerOpen) {
-                                isEmojiPickerOpen = false
+                            if (isEmojiPickerOpen && !isWaitingForImeToShow) {
+                                // Emoji -> Keyboard: Overlap Hold keeps emoji picker stationary until IME rises
+                                isWaitingForImeToHide = false
+                                isWaitingForImeToShow = true
                                 keyboardController?.show()
                             } else {
-                                isSwitchingToEmoji = true
-                                keyboardController?.hide()
+                                // Keyboard -> Emoji: Mount emoji picker at exact IME height before hiding IME
+                                isWaitingForImeToShow = false
+                                if (isKeyboardActuallyOpen) {
+                                    isWaitingForImeToHide = true
+                                }
                                 isEmojiPickerOpen = true
+                                keyboardController?.hide()
                             }
                         },
                         onInputClick = {
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
-                            isSwitchingToEmoji = false
                             if (isEmojiPickerOpen) {
-                                isEmojiPickerOpen = false
+                                // Tapping text input while emoji picker is open uses Overlap Hold
+                                isWaitingForImeToHide = false
+                                isWaitingForImeToShow = true
                             }
                         },
                         replyingToMessage = replyingToMessage,
@@ -1049,9 +1090,7 @@ fun ChatScreen(
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
-                            if (isEmojiPickerOpen) {
-                                isEmojiPickerOpen = false
-                            }
+                            closeEmojiPickerImmediately()
                             val cacheFolder = File(context.cacheDir, "camera_captures").apply {
                                 if (!exists()) mkdirs()
                             }
@@ -1068,9 +1107,7 @@ fun ChatScreen(
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
-                            if (isEmojiPickerOpen) {
-                                isEmojiPickerOpen = false
-                            }
+                            closeEmojiPickerImmediately()
                             galleryLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
@@ -1125,57 +1162,65 @@ fun ChatScreen(
                         }
                     )
 
-                    if (isEmojiPickerOpen) {
-                        ChatEmojiPicker(
-                            heightDp = KeyboardHeightHelper.getCachedKeyboardHeight(context),
-                            onEmojiClick = { emojiStr ->
-                                val currentText = inputTextFieldValue.text
-                                val selection = inputTextFieldValue.selection
-                                val start = selection.min
-                                val end = selection.max
-                                val newText = currentText.replaceRange(start, end, emojiStr)
-                                val newCursor = start + emojiStr.length
-                                inputTextFieldValue = TextFieldValue(
-                                    text = newText,
-                                    selection = TextRange(newCursor)
-                                )
-                            },
-                            onBackspaceClick = {
-                                val currentText = inputTextFieldValue.text
-                                val selection = inputTextFieldValue.selection
-                                if (selection.min != selection.max) {
-                                    val newText = currentText.removeRange(selection.min, selection.max)
+                    // Height-locked bottom dock prevents any frame drop or jump on low-end devices
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(bottomDockHeightDp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        if (isEmojiPickerOpen) {
+                            ChatEmojiPicker(
+                                heightDp = cachedKeyboardHeightDp,
+                                onEmojiClick = { emojiStr ->
+                                    val currentText = inputTextFieldValue.text
+                                    val selection = inputTextFieldValue.selection
+                                    val start = selection.min
+                                    val end = selection.max
+                                    val newText = currentText.replaceRange(start, end, emojiStr)
+                                    val newCursor = start + emojiStr.length
                                     inputTextFieldValue = TextFieldValue(
                                         text = newText,
-                                        selection = TextRange(selection.min)
+                                        selection = TextRange(newCursor)
                                     )
-                                } else if (selection.min > 0) {
-                                    val cursor = selection.min
-                                    val codePointBefore = Character.codePointBefore(currentText, cursor)
-                                    val charCount = Character.charCount(codePointBefore)
-                                    val newText = currentText.substring(0, cursor - charCount) + currentText.substring(cursor)
-                                    inputTextFieldValue = TextFieldValue(
-                                        text = newText,
-                                        selection = TextRange(cursor - charCount)
+                                },
+                                onBackspaceClick = {
+                                    val currentText = inputTextFieldValue.text
+                                    val selection = inputTextFieldValue.selection
+                                    if (selection.min != selection.max) {
+                                        val newText = currentText.removeRange(selection.min, selection.max)
+                                        inputTextFieldValue = TextFieldValue(
+                                            text = newText,
+                                            selection = TextRange(selection.min)
+                                        )
+                                    } else if (selection.min > 0) {
+                                        val cursor = selection.min
+                                        val codePointBefore = Character.codePointBefore(currentText, cursor)
+                                        val charCount = Character.charCount(codePointBefore)
+                                        val newText = currentText.substring(0, cursor - charCount) + currentText.substring(cursor)
+                                        inputTextFieldValue = TextFieldValue(
+                                            text = newText,
+                                            selection = TextRange(cursor - charCount)
+                                        )
+                                    }
+                                },
+                                onStickerClick = { stickerFile ->
+                                    ChatEngine.setTyping(context, false)
+                                    ChatEngine.sendStickerMessage(
+                                        context = context,
+                                        stickerFile = stickerFile,
+                                        replyToId = replyingToMessage?.id
                                     )
-                                }
-                            },
-                            onStickerClick = { stickerFile ->
-                                ChatEngine.setTyping(context, false)
-                                ChatEngine.sendStickerMessage(
-                                    context = context,
-                                    stickerFile = stickerFile,
-                                    replyToId = replyingToMessage?.id
-                                )
-                                replyingToMessage = null
-                                editingMessage = null
-                                coroutineScope.launch {
-                                    if (reversedMessages.isNotEmpty()) {
-                                        listState.animateScrollToItem(0)
+                                    replyingToMessage = null
+                                    editingMessage = null
+                                    coroutineScope.launch {
+                                        if (reversedMessages.isNotEmpty()) {
+                                            listState.animateScrollToItem(0)
+                                        }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
