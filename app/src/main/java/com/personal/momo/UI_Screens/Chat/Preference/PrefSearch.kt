@@ -59,10 +59,43 @@ import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.util.Locale
+import kotlin.math.abs
+
+data class SearchEvaluationResult(
+    val matchingMessageIds: List<String>,
+    val initialMatchIndex: Int,
+    val fallbackScrollMessageId: String?,
+    val isDateSearch: Boolean
+)
+
+private sealed class ParsedDateQuery {
+    data class ExactDate(val date: LocalDate) : ParsedDateQuery()
+    data class MonthYear(val yearMonth: YearMonth) : ParsedDateQuery()
+}
 
 object PrefSearchManager {
     private val _openSearchOnLaunchFlow = MutableStateFlow(false)
     val openSearchOnLaunchFlow: StateFlow<Boolean> = _openSearchOnLaunchFlow.asStateFlow()
+
+    private val NumericDmyRegex = Regex("""^(\d{1,2})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{2}|\d{4})$""")
+    private val NumericMyRegex = Regex("""^(\d{1,2})\s*[/\-.]\s*(\d{4})$""")
+    private val NumericDmRegex = Regex("""^(\d{1,2})\s*[/\-.]\s*(\d{1,2})$""")
+    private val TokenSplitRegex = Regex("""[\s,\-/.]+""")
+
+    private val ShortMonths = listOf(
+        "jan", "feb", "mar", "apr", "may", "jun",
+        "jul", "aug", "sep", "oct", "nov", "dec"
+    )
+
+    private val FullMonths = listOf(
+        "january", "february", "march", "april", "may", "june",
+        "july", "august", "september", "october", "november", "december"
+    )
 
     fun requestOpenSearchOnChatLaunch() {
         _openSearchOnLaunchFlow.value = true
@@ -77,19 +110,273 @@ object PrefSearchManager {
     }
 
     /**
-     * Returns matching message IDs ordered from newest (index 0) to oldest,
-     * matching the LazyColumn(reverseLayout = true) order.
+     * Evaluates both natural date queries (e.g. "13 dev 2026", "16 December 2026",
+     * "December 2026", "12/12/2026", "3/12/2026", "3-10-2026") and standard text queries.
+     * [reversedMessages] is ordered newest (index 0) to oldest (lastIndex).
      */
-    fun findMatchingMessageIds(
+    fun evaluateSearch(
         reversedMessages: List<ChatMessage>,
         query: String
-    ): List<String> {
-        if (query.isEmpty()) return emptyList()
-        return reversedMessages
+    ): SearchEvaluationResult {
+        if (query.isEmpty() || reversedMessages.isEmpty()) {
+            return SearchEvaluationResult(
+                matchingMessageIds = emptyList(),
+                initialMatchIndex = 0,
+                fallbackScrollMessageId = null,
+                isDateSearch = false
+            )
+        }
+
+        val parsedDate = parseDateQuery(query)
+        if (parsedDate != null) {
+            val zoneId = ZoneId.systemDefault()
+            val matchedIds = ArrayList<String>()
+
+            for (msg in reversedMessages) {
+                val msgDate = runCatching {
+                    Instant.ofEpochMilli(msg.timestamp).atZone(zoneId).toLocalDate()
+                }.getOrNull()
+
+                val matchesDate = when (parsedDate) {
+                    is ParsedDateQuery.ExactDate -> msgDate != null && msgDate.isEqual(parsedDate.date)
+                    is ParsedDateQuery.MonthYear -> msgDate != null && YearMonth.from(msgDate) == parsedDate.yearMonth
+                }
+                val matchesLiteralText = msg.text.isNotEmpty() && msg.text.contains(query, ignoreCase = true)
+
+                if (matchesDate || matchesLiteralText) {
+                    matchedIds.add(msg.id)
+                }
+            }
+
+            if (matchedIds.isNotEmpty()) {
+                // Jump to the earliest (first) message of that date so the user starts reading from the top of that day
+                return SearchEvaluationResult(
+                    matchingMessageIds = matchedIds,
+                    initialMatchIndex = matchedIds.lastIndex,
+                    fallbackScrollMessageId = null,
+                    isDateSearch = true
+                )
+            } else {
+                val targetStartDate = when (parsedDate) {
+                    is ParsedDateQuery.ExactDate -> parsedDate.date
+                    is ParsedDateQuery.MonthYear -> parsedDate.yearMonth.atDay(1)
+                }
+                val targetMillis = targetStartDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+
+                val nearestMsg = reversedMessages.minByOrNull { abs(it.timestamp - targetMillis) }
+                val nearestStartId = if (nearestMsg != null) {
+                    val nearestDate = runCatching {
+                        Instant.ofEpochMilli(nearestMsg.timestamp).atZone(zoneId).toLocalDate()
+                    }.getOrNull()
+
+                    if (nearestDate != null) {
+                        reversedMessages.lastOrNull { m ->
+                            val d = runCatching {
+                                Instant.ofEpochMilli(m.timestamp).atZone(zoneId).toLocalDate()
+                            }.getOrNull()
+                            d != null && d.isEqual(nearestDate)
+                        }?.id ?: nearestMsg.id
+                    } else {
+                        nearestMsg.id
+                    }
+                } else null
+
+                return SearchEvaluationResult(
+                    matchingMessageIds = emptyList(),
+                    initialMatchIndex = 0,
+                    fallbackScrollMessageId = nearestStartId,
+                    isDateSearch = true
+                )
+            }
+        }
+
+        val textMatches = reversedMessages
             .filter { msg ->
                 msg.text.isNotEmpty() && msg.text.contains(query, ignoreCase = true)
             }
             .map { it.id }
+
+        return SearchEvaluationResult(
+            matchingMessageIds = textMatches,
+            initialMatchIndex = 0,
+            fallbackScrollMessageId = null,
+            isDateSearch = false
+        )
+    }
+
+    private fun parseDateQuery(rawQuery: String): ParsedDateQuery? {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return null
+
+        val lower = trimmed.lowercase(Locale.ENGLISH)
+        val today = LocalDate.now()
+
+        if (lower == "today") {
+            return ParsedDateQuery.ExactDate(today)
+        }
+        if (lower == "yesterday") {
+            return ParsedDateQuery.ExactDate(today.minusDays(1))
+        }
+
+        // 1. Numeric Day/Month/Year (middle value is always Month: e.g. 12/12/2026, 3/12/2026, 3-10-2026, 3.12.26)
+        NumericDmyRegex.matchEntire(trimmed)?.let { match ->
+            val day = match.groupValues[1].toIntOrNull() ?: return@let
+            val month = match.groupValues[2].toIntOrNull() ?: return@let
+            val yearRaw = match.groupValues[3]
+            val year = normalizeYear(yearRaw) ?: return@let
+            val date = buildSafeDate(year, month, day) ?: return@let
+            return ParsedDateQuery.ExactDate(date)
+        }
+
+        // 2. Numeric Month/Year (e.g. 12/2026, 03-2026)
+        NumericMyRegex.matchEntire(trimmed)?.let { match ->
+            val month = match.groupValues[1].toIntOrNull() ?: return@let
+            val year = match.groupValues[2].toIntOrNull() ?: return@let
+            if (year in 1970..2100 && month in 1..12) {
+                val ym = runCatching { YearMonth.of(year, month) }.getOrNull() ?: return@let
+                return ParsedDateQuery.MonthYear(ym)
+            }
+        }
+
+        // 3. Numeric Day/Month without year (second/middle value is Month: e.g. 13/12, 3-10)
+        NumericDmRegex.matchEntire(trimmed)?.let { match ->
+            val day = match.groupValues[1].toIntOrNull() ?: return@let
+            val month = match.groupValues[2].toIntOrNull() ?: return@let
+            val date = buildSafeDate(today.year, month, day) ?: return@let
+            return ParsedDateQuery.ExactDate(date)
+        }
+
+        // 4. Named Month formats (e.g. "13 dev 2026", "16 December 2026", "December 2026", "Dec 16, 2026", "16 Dec")
+        val tokens = trimmed.split(TokenSplitRegex).filter { it.isNotEmpty() }
+        if (tokens.size == 2) {
+            val t0 = tokens[0]
+            val t1 = tokens[1]
+
+            // "16 Dec" or "16 December"
+            val dayFirst = t0.toIntOrNull()
+            val monthSecond = parseMonthToken(t1)
+            if (dayFirst != null && monthSecond != null) {
+                val date = buildSafeDate(today.year, monthSecond, dayFirst)
+                if (date != null) return ParsedDateQuery.ExactDate(date)
+            }
+
+            // "December 2026" or "Dec 2026"
+            val monthFirst = parseMonthToken(t0)
+            if (monthFirst != null && t1.length == 4) {
+                val year = t1.toIntOrNull()
+                if (year != null && year in 1970..2100) {
+                    val ym = runCatching { YearMonth.of(year, monthFirst) }.getOrNull()
+                    if (ym != null) return ParsedDateQuery.MonthYear(ym)
+                }
+            }
+
+            // "December 16" or "Dec 16"
+            val daySecond = t1.toIntOrNull()
+            if (monthFirst != null && daySecond != null && t1.length <= 2) {
+                val date = buildSafeDate(today.year, monthFirst, daySecond)
+                if (date != null) return ParsedDateQuery.ExactDate(date)
+            }
+        } else if (tokens.size == 3) {
+            val t0 = tokens[0]
+            val t1 = tokens[1]
+            val t2 = tokens[2]
+
+            // "16 December 2026" or "13 dev 2026" or "16-Dec-26"
+            val dayFirst = t0.toIntOrNull()
+            val monthMiddle = parseMonthToken(t1)
+            val yearLast = normalizeYear(t2)
+            if (dayFirst != null && monthMiddle != null && yearLast != null) {
+                val date = buildSafeDate(yearLast, monthMiddle, dayFirst)
+                if (date != null) return ParsedDateQuery.ExactDate(date)
+            }
+
+            // "December 16 2026" or "Dec 16, 2026"
+            val monthFirst = parseMonthToken(t0)
+            val dayMiddle = t1.toIntOrNull()
+            if (monthFirst != null && dayMiddle != null && yearLast != null) {
+                val date = buildSafeDate(yearLast, monthFirst, dayMiddle)
+                if (date != null) return ParsedDateQuery.ExactDate(date)
+            }
+        }
+
+        return null
+    }
+
+    private fun normalizeYear(raw: String): Int? {
+        val value = raw.toIntOrNull() ?: return null
+        return when (raw.length) {
+            2 -> if (value <= 79) 2000 + value else 1900 + value
+            4 -> if (value in 1970..2100) value else null
+            else -> null
+        }
+    }
+
+    private fun buildSafeDate(year: Int, month: Int, day: Int): LocalDate? {
+        if (year !in 1970..2100 || month !in 1..12 || day !in 1..31) return null
+        return runCatching { LocalDate.of(year, month, day) }.getOrNull()
+    }
+
+    private fun parseMonthToken(rawToken: String): Int? {
+        val clean = rawToken.trim().trimEnd(',', '.').lowercase(Locale.ENGLISH)
+        if (clean.length < 3 || !clean.all { it.isLetter() }) return null
+
+        if (clean == "sept") return 9
+
+        val exactShortIdx = ShortMonths.indexOf(clean)
+        if (exactShortIdx >= 0) return exactShortIdx + 1
+
+        val exactFullIdx = FullMonths.indexOf(clean)
+        if (exactFullIdx >= 0) return exactFullIdx + 1
+
+        // Fuzzy 1-character typo tolerance for 3-letter month names (e.g., "dev" -> "dec")
+        if (clean.length == 3) {
+            val closeShortMatches = ShortMonths.mapIndexedNotNull { idx, abbr ->
+                if (hammingDistance(clean, abbr) == 1) idx + 1 else null
+            }
+            if (closeShortMatches.size == 1) {
+                return closeShortMatches.first()
+            }
+        }
+
+        // Fuzzy 1-character typo tolerance for full month names (e.g., "decembr" -> "december")
+        if (clean.length >= 4) {
+            val closeFullMatches = FullMonths.mapIndexedNotNull { idx, full ->
+                if (levenshteinDistance(clean, full) == 1) idx + 1 else null
+            }
+            if (closeFullMatches.size == 1) {
+                return closeFullMatches.first()
+            }
+        }
+
+        return null
+    }
+
+    private fun hammingDistance(a: String, b: String): Int {
+        if (a.length != b.length) return Int.MAX_VALUE
+        var diff = 0
+        for (i in a.indices) {
+            if (a[i] != b[i]) diff++
+        }
+        return diff
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        if (abs(a.length - b.length) > 1) return 2
+        val dp = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = dp[0]
+            dp[0] = i
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                dp[j] = if (a[i - 1] == b[j - 1]) {
+                    prev
+                } else {
+                    1 + minOf(prev, dp[j], dp[j - 1])
+                }
+                prev = temp
+            }
+        }
+        return dp[b.length]
     }
 
     /**
