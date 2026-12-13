@@ -43,6 +43,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,11 +75,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.personal.momo.Cache.CacheManager
 import com.personal.momo.UI_Screens.Call.CallManager
+import com.personal.momo.UI_Screens.Chat.Preference.ChatSearchTopHeader
 import com.personal.momo.UI_Screens.Chat.Preference.ChatWallpaperBackground
 import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayer
 import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayerUpdate
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefWallpaperManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -209,6 +212,13 @@ fun ChatScreen(
     var reactingMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingReactionsMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
+    var isSearchMode by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var currentMatchIndex by rememberSaveable { mutableIntStateOf(0) }
+    val matchingMessageIds = remember(reversedMessages, searchQuery) {
+        PrefSearchManager.findMatchingMessageIds(reversedMessages, searchQuery)
+    }
+
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var highlightTimerJob by remember { mutableStateOf<Job?>(null) }
 
@@ -237,6 +247,44 @@ fun ChatScreen(
     val navBarsBottom = WindowInsets.navigationBars.getBottom(density)
     val imeBottomDp = with(density) { imeBottom.toDp() }
     val bottomInsetDp = with(density) { maxOf(imeBottom, navBarsBottom).toDp() }
+
+    fun scrollToAndHighlightMessage(targetMessageId: String, forceScrollEvenIfVisible: Boolean = false) {
+        val targetIndex = reversedMessages.indexOfFirst { it.id == targetMessageId }
+        if (targetIndex >= 0) {
+            val listItemIndex = targetIndex + 1
+            val isAlreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == listItemIndex }
+
+            if (forceScrollEvenIfVisible || !isAlreadyVisible) {
+                coroutineScope.launch {
+                    val viewportHeight = listState.layoutInfo.viewportSize.height
+                    val centerOffset = -(viewportHeight / 2 - with(density) { 36.dp.roundToPx() })
+                    listState.animateScrollToItem(
+                        index = listItemIndex,
+                        scrollOffset = centerOffset
+                    )
+                }
+            }
+
+            highlightTimerJob?.cancel()
+            highlightedMessageId = targetMessageId
+            highlightTimerJob = coroutineScope.launch {
+                delay(900L)
+                if (highlightedMessageId == targetMessageId) {
+                    highlightedMessageId = null
+                }
+            }
+        }
+    }
+
+    fun exitSearchMode() {
+        isSearchMode = false
+        searchQuery = ""
+        currentMatchIndex = 0
+        highlightTimerJob?.cancel()
+        highlightedMessageId = null
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
 
     DisposableEffect(view) {
         val listener = ViewTreeObserver.OnGlobalLayoutListener {
@@ -320,6 +368,15 @@ fun ChatScreen(
         PrefProfileManager.init(context)
         PrefWallpaperManager.init(context)
         StatusEngine.startListening(context)
+
+        if (PrefSearchManager.consumeOpenSearchOnLaunch()) {
+            selectedMessageIds = emptySet()
+            reactingMessageId = null
+            isEmojiPickerOpen = false
+            isSearchMode = true
+            searchQuery = ""
+            currentMatchIndex = 0
+        }
     }
 
     LaunchedEffect(allActiveStatusIds) {
@@ -492,6 +549,14 @@ fun ChatScreen(
             isSelectionMode -> {
                 selectedMessageIds = emptySet()
             }
+            isSearchMode -> {
+                if (imeBottom > 0) {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                } else {
+                    exitSearchMode()
+                }
+            }
             editingMessage != null -> {
                 editingMessage = null
                 inputTextFieldValue = TextFieldValue("")
@@ -508,13 +573,13 @@ fun ChatScreen(
     }
 
     LaunchedEffect(messagesList.size) {
-        if (messagesList.isNotEmpty() && !isSelectionMode) {
+        if (messagesList.isNotEmpty() && !isSelectionMode && !isSearchMode) {
             listState.animateScrollToItem(0)
         }
     }
 
     LaunchedEffect(partnerPresence.isTyping) {
-        if (partnerPresence.isTyping && !isSelectionMode && listState.firstVisibleItemIndex <= 1) {
+        if (partnerPresence.isTyping && !isSelectionMode && !isSearchMode && listState.firstVisibleItemIndex <= 1) {
             listState.animateScrollToItem(0)
         }
     }
@@ -601,7 +666,70 @@ fun ChatScreen(
         Column(
             modifier = Modifier.fillMaxSize()
         ) {
-            if (isSelectionMode) {
+            if (isSearchMode) {
+                ChatSearchTopHeader(
+                    query = searchQuery,
+                    onQueryChange = { newQuery ->
+                        searchQuery = newQuery
+                        currentMatchIndex = 0
+                        if (newQuery.isEmpty()) {
+                            highlightTimerJob?.cancel()
+                            highlightedMessageId = null
+                        } else {
+                            val updatedMatches = PrefSearchManager.findMatchingMessageIds(
+                                reversedMessages = reversedMessages,
+                                query = newQuery
+                            )
+                            val firstMatchId = updatedMatches.firstOrNull()
+                            if (firstMatchId != null) {
+                                scrollToAndHighlightMessage(
+                                    targetMessageId = firstMatchId,
+                                    forceScrollEvenIfVisible = true
+                                )
+                            } else {
+                                highlightTimerJob?.cancel()
+                                highlightedMessageId = null
+                            }
+                        }
+                    },
+                    totalMatches = matchingMessageIds.size,
+                    currentMatchIndex = currentMatchIndex.coerceIn(0, (matchingMessageIds.size - 1).coerceAtLeast(0)),
+                    onCloseSearch = {
+                        exitSearchMode()
+                    },
+                    onNavigateOlder = {
+                        if (matchingMessageIds.isNotEmpty() && currentMatchIndex < matchingMessageIds.lastIndex) {
+                            val nextIndex = currentMatchIndex + 1
+                            currentMatchIndex = nextIndex
+                            scrollToAndHighlightMessage(
+                                targetMessageId = matchingMessageIds[nextIndex],
+                                forceScrollEvenIfVisible = true
+                            )
+                        }
+                    },
+                    onNavigateNewer = {
+                        if (matchingMessageIds.isNotEmpty() && currentMatchIndex > 0) {
+                            val prevIndex = currentMatchIndex - 1
+                            currentMatchIndex = prevIndex
+                            scrollToAndHighlightMessage(
+                                targetMessageId = matchingMessageIds[prevIndex],
+                                forceScrollEvenIfVisible = true
+                            )
+                        }
+                    },
+                    onSearchImeAction = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        val targetId = matchingMessageIds.getOrNull(currentMatchIndex)
+                        if (targetId != null) {
+                            scrollToAndHighlightMessage(
+                                targetMessageId = targetId,
+                                forceScrollEvenIfVisible = true
+                            )
+                        }
+                    }
+                )
+            } else if (isSelectionMode) {
                 SelectionTopHeader(
                     selectedCount = selectedMessageIds.size,
                     canEdit = canEdit,
@@ -758,6 +886,7 @@ fun ChatScreen(
                                 isSelected = isSelected,
                                 isHighlighted = isHighlighted,
                                 isSelectionMode = isSelectionMode,
+                                searchQuery = if (isSearchMode) searchQuery else "",
                                 shouldAnimateEntry = shouldAnimateEntry,
                                 onEntryAnimationFinished = { finishedId ->
                                     initialKnownIds.add(finishedId)
@@ -769,6 +898,9 @@ fun ChatScreen(
                                 myCode = myCode,
                                 partnerDisplayName = partnerDisplayName,
                                 onToggleSelect = { id ->
+                                    if (isSearchMode) {
+                                        exitSearchMode()
+                                    }
                                     selectedMessageIds = if (selectedMessageIds.contains(id)) {
                                         selectedMessageIds - id
                                     } else {
@@ -776,6 +908,9 @@ fun ChatScreen(
                                     }
                                 },
                                 onSwipeToReply = { targetMsg ->
+                                    if (isSearchMode) {
+                                        exitSearchMode()
+                                    }
                                     editingMessage = null
                                     replyingToMessage = targetMsg
                                 },
@@ -787,34 +922,13 @@ fun ChatScreen(
                                     if (foundStatus != null) {
                                         viewingSingleStatus = foundStatus
                                     } else if (!targetReplyId.startsWith("STATUS_")) {
-                                        val targetIndex = reversedMessages.indexOfFirst { it.id == targetReplyId }
-                                        if (targetIndex >= 0) {
-                                            val listItemIndex = targetIndex + 1
-                                            val isAlreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == listItemIndex }
-
-                                            if (!isAlreadyVisible) {
-                                                coroutineScope.launch {
-                                                    val viewportHeight = listState.layoutInfo.viewportSize.height
-                                                    val centerOffset = -(viewportHeight / 2 - with(density) { 36.dp.roundToPx() })
-                                                    listState.animateScrollToItem(
-                                                        index = listItemIndex,
-                                                        scrollOffset = centerOffset
-                                                    )
-                                                }
-                                            }
-
-                                            highlightTimerJob?.cancel()
-                                            highlightedMessageId = targetReplyId
-                                            highlightTimerJob = coroutineScope.launch {
-                                                delay(900L)
-                                                if (highlightedMessageId == targetReplyId) {
-                                                    highlightedMessageId = null
-                                                }
-                                            }
-                                        }
+                                        scrollToAndHighlightMessage(targetMessageId = targetReplyId)
                                     }
                                 },
                                 onDoubleTapReact = { targetId ->
+                                    if (isSearchMode) {
+                                        exitSearchMode()
+                                    }
                                     isSwitchingToEmoji = false
                                     isEmojiPickerOpen = false
                                     reactingMessageId = targetId
@@ -897,6 +1011,9 @@ fun ChatScreen(
                         onTextFieldValueChange = { inputTextFieldValue = it },
                         isEmojiPickerOpen = isEmojiPickerOpen,
                         onToggleEmojiPicker = {
+                            if (isSearchMode) {
+                                exitSearchMode()
+                            }
                             if (isEmojiPickerOpen) {
                                 isEmojiPickerOpen = false
                                 keyboardController?.show()
@@ -907,6 +1024,9 @@ fun ChatScreen(
                             }
                         },
                         onInputClick = {
+                            if (isSearchMode) {
+                                exitSearchMode()
+                            }
                             isSwitchingToEmoji = false
                             if (isEmojiPickerOpen) {
                                 isEmojiPickerOpen = false
@@ -922,6 +1042,9 @@ fun ChatScreen(
                         myCode = myCode,
                         partnerDisplayName = partnerDisplayName,
                         onCameraClick = {
+                            if (isSearchMode) {
+                                exitSearchMode()
+                            }
                             if (isEmojiPickerOpen) {
                                 isEmojiPickerOpen = false
                             }
@@ -938,6 +1061,9 @@ fun ChatScreen(
                             cameraLauncher.launch(uri)
                         },
                         onGalleryClick = {
+                            if (isSearchMode) {
+                                exitSearchMode()
+                            }
                             if (isEmojiPickerOpen) {
                                 isEmojiPickerOpen = false
                             }
@@ -946,6 +1072,9 @@ fun ChatScreen(
                             )
                         },
                         onStickerReceived = { stickerUri ->
+                            if (isSearchMode) {
+                                exitSearchMode()
+                            }
                             ChatEngine.setTyping(context, false)
                             ChatEngine.sendStickerMessage(
                                 context = context,
@@ -963,6 +1092,9 @@ fun ChatScreen(
                         onSend = {
                             val cleanText = inputTextFieldValue.text.trim()
                             if (cleanText.isNotEmpty()) {
+                                if (isSearchMode) {
+                                    exitSearchMode()
+                                }
                                 val activeEdit = editingMessage
                                 if (activeEdit != null) {
                                     ChatEngine.editMessage(context, activeEdit.id, cleanText)
