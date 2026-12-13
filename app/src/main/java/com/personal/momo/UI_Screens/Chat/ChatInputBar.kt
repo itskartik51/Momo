@@ -2,6 +2,9 @@ package com.personal.momo.UI_Screens.Chat
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,6 +18,9 @@ import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +48,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,10 +61,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.group
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -73,6 +85,8 @@ import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.MomoRedLight
 import com.personal.momo.UI_Screens.bounceClick
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
@@ -218,9 +232,11 @@ internal fun ChatInputBar(
     onCameraClick: () -> Unit,
     onGalleryClick: () -> Unit,
     onStickerReceived: (Uri) -> Unit = {},
+    onScheduleSend: () -> Unit = {},
     onSend: () -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val (inputSurfaceColor, _) = rememberAdaptiveInputColors()
@@ -292,6 +308,16 @@ internal fun ChatInputBar(
             focusRequester.requestFocus()
         }
     }
+
+    var isSendPressed by remember { mutableStateOf(false) }
+    val sendButtonScale by animateFloatAsState(
+        targetValue = if (isSendPressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "SendButtonScale"
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth()
@@ -463,13 +489,42 @@ internal fun ChatInputBar(
 
             Spacer(modifier = Modifier.width(7.dp))
 
+            // Send Button: Tap = immediate send, 1.0s Hold (zero vibration) = Schedule Date & Time Picker
             Box(
                 modifier = Modifier
                     .size(48.dp)
+                    .graphicsLayer {
+                        scaleX = sendButtonScale
+                        scaleY = sendButtonScale
+                    }
                     .clip(CircleShape)
                     .background(MomoPrimaryGradient)
-                    .bounceClick(scaleDown = 0.94f) {
-                        onSend()
+                    .pointerInput(editingMessage != null, textFieldValue.text.isNotBlank()) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            isSendPressed = true
+                            val canSchedule = editingMessage == null && textFieldValue.text.trim().isNotEmpty()
+                            var holdTriggered = false
+
+                            val holdJob = if (canSchedule) {
+                                coroutineScope.launch {
+                                    delay(1000L)
+                                    holdTriggered = true
+                                    isSendPressed = false
+                                    onScheduleSend()
+                                }
+                            } else {
+                                null
+                            }
+
+                            val up = waitForUpOrCancellation()
+                            holdJob?.cancel()
+                            isSendPressed = false
+
+                            if (up != null && !holdTriggered) {
+                                onSend()
+                            }
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
