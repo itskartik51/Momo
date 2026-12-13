@@ -271,6 +271,7 @@ fun ChatScreen(
 
     var reactingMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingReactionsMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showScheduledMessagesDialog by rememberSaveable { mutableStateOf(false) }
 
     var isSearchMode by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -580,6 +581,9 @@ fun ChatScreen(
 
     BackHandler {
         when {
+            showScheduledMessagesDialog -> {
+                showScheduledMessagesDialog = false
+            }
             viewingReactionsMessage != null -> {
                 viewingReactionsMessage = null
             }
@@ -634,6 +638,13 @@ fun ChatScreen(
         if (partnerPresence.isTyping && !isSelectionMode && !isSearchMode && listState.firstVisibleItemIndex <= 1) {
             listState.animateScrollToItem(0)
         }
+    }
+
+    if (showScheduledMessagesDialog) {
+        ScheduledMessagesDialog(
+            myCode = myCode,
+            onDismiss = { showScheduledMessagesDialog = false }
+        )
     }
 
     if (showDeleteDialog) {
@@ -1226,6 +1237,13 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                        },
+                        onOpenScheduledMessages = {
+                            if (isSearchMode) {
+                                exitSearchMode()
+                            }
+                            closeEmojiPickerImmediately()
+                            showScheduledMessagesDialog = true
                         },
                         onSend = {
                             val cleanText = inputTextFieldValue.text.trim()
