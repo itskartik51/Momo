@@ -77,6 +77,7 @@ import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayer
 import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayerUpdate
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileDialog
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefWallpaperDialog
 import com.personal.momo.UI_Screens.Chat.Preference.PrefWallpaperManager
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
@@ -351,7 +352,8 @@ fun InboxScreen(
                             .size(38.dp)
                             .clip(CircleShape)
                             .bounceClick(scaleDown = 0.94f) {
-                                // Dummy search icon
+                                PrefSearchManager.requestOpenSearchOnChatLaunch()
+                                onChatClick()
                             },
                         contentAlignment = Alignment.Center
                     ) {
