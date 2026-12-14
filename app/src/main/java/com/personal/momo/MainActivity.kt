@@ -1,22 +1,17 @@
 package com.personal.momo
 
 import android.annotation.SuppressLint
-import android.app.KeyguardManager
-import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.provider.Settings
-import android.util.Rational
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -61,11 +56,10 @@ import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import com.personal.momo.Cache.CacheManager
 import com.personal.momo.Proximity.ProximityLocationService
-import com.personal.momo.UI_Screens.Call.ActiveCallScreen
+import com.personal.momo.UI_Screens.Call.CallActivity
 import com.personal.momo.UI_Screens.Call.CallManager
 import com.personal.momo.UI_Screens.Call.FloatingCallPipOverlay
 import com.personal.momo.UI_Screens.Call.IncomingCallNotifier
-import com.personal.momo.UI_Screens.Call.IncomingCallView
 import com.personal.momo.UI_Screens.Chat.ChatEngine
 import com.personal.momo.UI_Screens.Chat.Companion.CompanionClient
 import com.personal.momo.UI_Screens.Chat.Companion.CompanionClientState
@@ -87,10 +81,8 @@ import java.security.MessageDigest
 
 class MainActivity : FragmentActivity() {
 
-    private var isLaunchedForCall = false
     private var servicesStarted = false
     private var isDeviceVerifiedState = mutableStateOf(false)
-    private var isSystemPipModeState = mutableStateOf(false)
 
     // [COMPANION] Guest session UI state
     private var isCompanionGuestUiState = mutableStateOf(false)
@@ -148,7 +140,6 @@ class MainActivity : FragmentActivity() {
             MomoTheme {
                 val isDeviceVerified by isDeviceVerifiedState
                 val isCompanionGuestUi by isCompanionGuestUiState
-                val isSystemPipMode by isSystemPipModeState
                 val companionState by CompanionClient.connectionStateFlow.collectAsState()
 
                 if (isCompanionGuestUi) {
@@ -194,32 +185,14 @@ class MainActivity : FragmentActivity() {
                 } else {
                     val isLockConfigured = remember { CacheManager.isSecurityLockEnabled(this) }
                     var isUnlocked by remember { mutableStateOf(!isLockConfigured) }
-                    val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
                     val rootView = LocalView.current
                     val themeBgColor = MaterialTheme.colorScheme.background
                     val isLightTheme = themeBgColor.luminance() > 0.5f
 
-                    // Keep screen awake while call is ringing or connected
-                    LaunchedEffect(CallManager.isIncomingCall, CallManager.isCallActive) {
-                        if (CallManager.isIncomingCall || CallManager.isCallActive) {
-                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        } else {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        }
-                    }
-
-                    // Keep System PiP params & status bar color cleanly synced without toggling decorFitsSystemWindows
-                    val isVideoCallRunning = CallManager.isCallActive && CallManager.isVideoMode
-                    LaunchedEffect(isVideoCallRunning, isSystemPipMode, themeBgColor) {
-                        syncSystemPipParams(isVideoCallRunning)
+                    LaunchedEffect(themeBgColor) {
                         @Suppress("DEPRECATION")
-                        window.statusBarColor = if (isVideoCallRunning && isSystemPipMode) {
-                            android.graphics.Color.parseColor("#121214")
-                        } else {
-                            themeBgColor.toArgb()
-                        }
-                        WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars =
-                            if (isVideoCallRunning && isSystemPipMode) false else isLightTheme
+                        window.statusBarColor = themeBgColor.toArgb()
+                        WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars = isLightTheme
                     }
 
                     val requiredPermissions = remember {
@@ -245,9 +218,9 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
-                    // Biometric Gatekeeper: Bypassed during active incoming/outgoing ringing state
-                    LaunchedEffect(isLockConfigured, isUnlocked, CallManager.isIncomingCall, CallManager.isCallActive) {
-                        if (isLockConfigured && !isUnlocked && !CallManager.isIncomingCall && !CallManager.isCallActive) {
+                    // Biometric Gatekeeper protects MainActivity (CallActivity handles lock-screen calls separately)
+                    LaunchedEffect(isLockConfigured, isUnlocked) {
+                        if (isLockConfigured && !isUnlocked) {
                             promptBiometricUnlock(
                                 onSuccess = { isUnlocked = true },
                                 onExit = { finishAndRemoveTask() }
@@ -275,172 +248,74 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
-                    // Strict Priority Hierarchy:
-                    // Incoming Call > PiP Window / Full-Screen Active Call > Lock Gatekeeper > Main Screen (Chatting)
-                    when {
-                        CallManager.isIncomingCall -> {
-                            IncomingCallView(
-                                avatarUrl = avatarUrl,
-                                callerName = CallManager.incomingCallerName,
-                                onAccept = {
-                                    val hasAudioPerm = ContextCompat.checkSelfPermission(
-                                        this@MainActivity,
-                                        android.Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-
-                                    if (hasAudioPerm) {
-                                        CallManager.acceptIncomingCall(this@MainActivity)
-                                    } else {
-                                        permissionLauncher.launch(arrayOf(android.Manifest.permission.RECORD_AUDIO))
-                                    }
-                                },
-                                onDecline = {
-                                    val launchedForCallSnapshot = isLaunchedForCall
-                                    CallManager.declineIncomingCall(this@MainActivity)
-                                    if (launchedForCallSnapshot || !isUnlocked) {
-                                        finishAndRemoveTask()
-                                    }
-                                }
-                            )
-                        }
-                        CallManager.isCallActive && (isSystemPipMode || !CallManager.isCallMinimized) -> {
-                            ActiveCallScreen(
-                                isSystemPipMode = isSystemPipMode,
-                                onEndCall = {
-                                    val launchedForCallSnapshot = isLaunchedForCall
-                                    CallManager.endCall(this@MainActivity)
-                                    if (launchedForCallSnapshot || !isUnlocked) {
-                                        finishAndRemoveTask()
-                                    }
-                                },
-                                onMinimizeCall = {
-                                    if (!enterVideoSystemPip()) {
-                                        CallManager.minimizeCall()
-                                    }
-                                }
-                            )
-                        }
-                        !isUnlocked -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(MaterialTheme.colorScheme.background),
-                                contentAlignment = Alignment.Center
+                    if (!isUnlocked) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(76.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                        .bounceClick(scaleDown = 0.90f) {
+                                            promptBiometricUnlock(
+                                                onSuccess = { isUnlocked = true },
+                                                onExit = { finishAndRemoveTask() }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(76.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                            .bounceClick(scaleDown = 0.90f) {
-                                                promptBiometricUnlock(
-                                                    onSuccess = { isUnlocked = true },
-                                                    onExit = { finishAndRemoveTask() }
-                                                )
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Fingerprint,
-                                            contentDescription = "Unlock Momo",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(42.dp)
-                                        )
-                                    }
-
-                                    Text(
-                                        text = "Momo is Locked",
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-
-                                    Text(
-                                        text = "Tap icon to unlock",
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Icon(
+                                        imageVector = Icons.Default.Fingerprint,
+                                        contentDescription = "Unlock Momo",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(42.dp)
                                     )
                                 }
+
+                                Text(
+                                    text = "Momo is Locked",
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+
+                                Text(
+                                    text = "Tap icon to unlock",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                        else -> {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                MainScreen()
-                                // [COMPANION] Shows 6-letter code dialog only when a Hotspot guest knocks
-                                CompanionHostPairingOverlay()
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            MainScreen()
+                            // [COMPANION] Shows 6-letter code dialog only when a Hotspot guest knocks
+                            CompanionHostPairingOverlay()
 
-                                // Draggable Floating Pill when an active Voice Call is minimized
-                                if (CallManager.isCallActive && CallManager.isCallMinimized && !CallManager.isVideoMode) {
-                                    FloatingCallPipOverlay(
-                                        onExpand = {
-                                            CallManager.expandCall()
-                                        },
-                                        onEndCall = {
-                                            CallManager.endCall(this@MainActivity)
-                                        }
-                                    )
-                                }
+                            // Draggable Floating Pill when an active Voice Call is minimized
+                            if (CallManager.isCallActive && CallManager.isCallMinimized && !CallManager.isVideoMode) {
+                                FloatingCallPipOverlay(
+                                    onExpand = {
+                                        CallManager.expandCall()
+                                        CallActivity.launch(this@MainActivity)
+                                    },
+                                    onEndCall = {
+                                        CallManager.endCall(this@MainActivity)
+                                    }
+                                )
                             }
                         }
                     }
                 }
             }
-        }
-    }
-
-    private fun buildVideoPipParams(autoEnter: Boolean): PictureInPictureParams? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-        val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(9, 16))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setSeamlessResizeEnabled(true)
-            builder.setAutoEnterEnabled(autoEnter)
-        }
-        return builder.build()
-    }
-
-    private fun syncSystemPipParams(isVideoCallRunning: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                val params = buildVideoPipParams(autoEnter = isVideoCallRunning)
-                if (params != null) {
-                    setPictureInPictureParams(params)
-                }
-            } catch (_: Throwable) {}
-        }
-    }
-
-    private fun enterVideoSystemPip(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            CallManager.isCallActive &&
-            CallManager.isVideoMode
-        ) {
-            try {
-                val params = buildVideoPipParams(autoEnter = true) ?: return false
-                CallManager.minimizeCall()
-                return enterPictureInPictureMode(params)
-            } catch (_: Throwable) {}
-        }
-        return false
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        enterVideoSystemPip()
-    }
-
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean,
-        newConfig: Configuration
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        isSystemPipModeState.value = isInPictureInPictureMode
-        if (isInPictureInPictureMode) {
-            CallManager.minimizeCall()
         }
     }
 
@@ -462,15 +337,6 @@ class MainActivity : FragmentActivity() {
         if (isCompanionGuestUiState.value) {
             handleSharedSendIntent(intent)
         } else if (isDeviceVerifiedState.value) {
-            if (!isSystemPipModeState.value) {
-                val shouldExpand = intent.action == IncomingCallNotifier.ACTION_ACCEPT ||
-                    intent.action == IncomingCallNotifier.ACTION_INCOMING_CALL ||
-                    intent.action == IncomingCallNotifier.ACTION_CALL_BACK
-                if (shouldExpand) {
-                    CallManager.expandCall()
-                }
-            }
-            configureLockScreenVisibility()
             handleIncomingIntent(intent)
         }
     }
@@ -495,7 +361,6 @@ class MainActivity : FragmentActivity() {
             ChatEngine.startEngine(applicationContext)
             // [COMPANION] Start lightweight local Hotspot listener service on Host device
             CompanionHostService.startService(applicationContext)
-            configureLockScreenVisibility()
         }
         handleIncomingIntent(activeIntent)
     }
@@ -671,42 +536,17 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         when (intent?.action) {
-            IncomingCallNotifier.ACTION_ACCEPT -> {
-                isLaunchedForCall = true
-                val hasAudioPerm = ContextCompat.checkSelfPermission(
-                    this,
-                    android.Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-
-                if (hasAudioPerm) {
-                    CallManager.acceptIncomingCall(this)
-                }
-            }
-            IncomingCallNotifier.ACTION_INCOMING_CALL -> {
-                isLaunchedForCall = true
+            IncomingCallNotifier.ACTION_ACCEPT,
+            IncomingCallNotifier.ACTION_INCOMING_CALL,
+            IncomingCallNotifier.ACTION_CALL_BACK -> {
+                val action = intent.action
+                val callType = intent.getStringExtra(IncomingCallNotifier.EXTRA_CALL_TYPE)
+                intent.action = null
+                CallActivity.launch(this, action = action, callType = callType)
             }
             IncomingCallNotifier.ACTION_OPEN_MISSED_CALL -> {
                 IncomingCallNotifier.clearMissedCalls(this)
                 intent.action = null
-            }
-            IncomingCallNotifier.ACTION_CALL_BACK -> {
-                val targetCallType = intent.getStringExtra(IncomingCallNotifier.EXTRA_CALL_TYPE) ?: "audio"
-                IncomingCallNotifier.clearMissedCalls(this)
-                intent.action = null
-
-                val hasAudioPerm = ContextCompat.checkSelfPermission(
-                    this,
-                    android.Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                val hasCameraPerm = ContextCompat.checkSelfPermission(
-                    this,
-                    android.Manifest.permission.CAMERA
-                ) == PackageManager.PERMISSION_GRANTED
-
-                if (hasAudioPerm) {
-                    val effectiveType = if (targetCallType == "video" && hasCameraPerm) "video" else "audio"
-                    CallManager.startCall(this, callType = effectiveType)
-                }
             }
             Intent.ACTION_SEND -> {
                 handleSharedSendIntent(intent)
@@ -737,21 +577,6 @@ class MainActivity : FragmentActivity() {
             text = cleanSharedText
         )
         Toast.makeText(applicationContext, "Sent to chat", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun configureLockScreenVisibility() {
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        )
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-            val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-            keyguardManager?.requestDismissKeyguard(this, null)
-        }
     }
 
     private fun promptBiometricUnlock(onSuccess: () -> Unit, onExit: () -> Unit) {
