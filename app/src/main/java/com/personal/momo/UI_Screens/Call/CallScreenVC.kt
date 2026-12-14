@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -33,6 +32,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,8 +61,9 @@ import kotlin.math.roundToInt
 
 /**
  * Dedicated Video Call UI Stage:
- * - Full-screen remote video with clean gradient readability scrims
- * - Direct frameless rectangular self-view camera preview (no border/frame/rounded clipping)
+ * - Edge-to-edge full-screen remote video with clean gradient readability scrims
+ * - Direct frameless sharp rectangular self-view camera preview that smoothly shifts
+ *   to avoid top/bottom controls and returns to the exact user-preferred spot when controls hide.
  */
 @Composable
 internal fun VideoCallStage(
@@ -160,30 +161,58 @@ internal fun VideoCallStage(
             }
         }
 
-        // 2. Direct Frameless Rectangular Self-View Camera Video (No border, no frame, no rounded corners)
+        // 2. Direct Frameless Sharp Rectangular Self-View Camera Video
         if (localVideoTrack != null) {
             val pipWidthDp = 112.dp
             val pipHeightDp = 160.dp
             val pipWidthPx = with(density) { pipWidthDp.toPx() }
             val pipHeightPx = with(density) { pipHeightDp.toPx() }
             val marginPx = with(density) { 16.dp.toPx() }
-            val topSafePx = with(density) { 96.dp.toPx() }
-            val bottomSafePx = with(density) { if (areVideoControlsVisible) 210.dp.toPx() else 36.dp.toPx() }
 
-            var offsetX by remember { mutableFloatStateOf(screenWidthPx - pipWidthPx - marginPx) }
-            var offsetY by remember { mutableFloatStateOf(topSafePx) }
+            // Full-screen free bounds when controls are hidden
+            val freeMinY = marginPx
+            val freeMaxY = (screenHeightPx - pipHeightPx - marginPx).coerceAtLeast(freeMinY)
 
-            val clampedX = offsetX.coerceIn(marginPx, (screenWidthPx - pipWidthPx - marginPx).coerceAtLeast(marginPx))
-            val clampedY = offsetY.coerceIn(topSafePx, (screenHeightPx - pipHeightPx - bottomSafePx).coerceAtLeast(topSafePx))
+            // Safe bounds when top header & bottom control deck are visible
+            val controlsTopSafeY = with(density) { 94.dp.toPx() }
+            val controlsBottomSafeY = (screenHeightPx - pipHeightPx - with(density) { 216.dp.toPx() })
+                .coerceAtLeast(controlsTopSafeY)
+
+            // Default position: Bottom-Right corner
+            var userPreferredX by remember {
+                mutableFloatStateOf((screenWidthPx - pipWidthPx - marginPx).coerceAtLeast(marginPx))
+            }
+            var userPreferredY by remember {
+                mutableFloatStateOf(freeMaxY)
+            }
+            var isDragging by remember { mutableStateOf(false) }
+
+            val targetX = userPreferredX.coerceIn(
+                marginPx,
+                (screenWidthPx - pipWidthPx - marginPx).coerceAtLeast(marginPx)
+            )
+            val targetY = if (isDragging) {
+                userPreferredY.coerceIn(freeMinY, freeMaxY)
+            } else if (areVideoControlsVisible) {
+                userPreferredY.coerceIn(controlsTopSafeY, controlsBottomSafeY)
+            } else {
+                userPreferredY.coerceIn(freeMinY, freeMaxY)
+            }
 
             val animatedX by animateFloatAsState(
-                targetValue = clampedX,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                targetValue = targetX,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = if (isDragging) Spring.StiffnessHigh else Spring.StiffnessMediumLow
+                ),
                 label = "LocalSelfViewX"
             )
             val animatedY by animateFloatAsState(
-                targetValue = clampedY,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                targetValue = targetY,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = if (isDragging) Spring.StiffnessHigh else Spring.StiffnessMediumLow
+                ),
                 label = "LocalSelfViewY"
             )
 
@@ -193,18 +222,29 @@ internal fun VideoCallStage(
                     .size(width = pipWidthDp, height = pipHeightDp)
                     .pointerInput(screenWidthPx, screenHeightPx) {
                         detectDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                            },
                             onDragEnd = {
+                                isDragging = false
                                 val midX = screenWidthPx / 2f
-                                offsetX = if (offsetX + pipWidthPx / 2f < midX) {
+                                userPreferredX = if (userPreferredX + pipWidthPx / 2f < midX) {
                                     marginPx
                                 } else {
-                                    screenWidthPx - pipWidthPx - marginPx
+                                    (screenWidthPx - pipWidthPx - marginPx).coerceAtLeast(marginPx)
                                 }
+                                userPreferredY = userPreferredY.coerceIn(freeMinY, freeMaxY)
+                            },
+                            onDragCancel = {
+                                isDragging = false
                             }
                         ) { change, dragAmount ->
                             change.consume()
-                            offsetX += dragAmount.x
-                            offsetY += dragAmount.y
+                            userPreferredX = (userPreferredX + dragAmount.x).coerceIn(
+                                marginPx,
+                                (screenWidthPx - pipWidthPx - marginPx).coerceAtLeast(marginPx)
+                            )
+                            userPreferredY = (userPreferredY + dragAmount.y).coerceIn(freeMinY, freeMaxY)
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -245,21 +285,47 @@ internal fun VideoCallStage(
 }
 
 /**
- * System Picture-in-Picture view when pressing Home during an active Video Call.
+ * Single Native Android System Picture-in-Picture View:
+ * - Full-bleed partner video with no bottom black strip
+ * - Clean live call timer pill at top-left
+ * - Sharp rectangular self-view preview in bottom-right corner
+ * - Tapping PiP window triggers Android's native center Expand control
  */
 @Composable
 internal fun SystemPipVideoView(
     isVideoMode: Boolean,
     remoteVideoTrack: VideoTrack?,
+    localVideoTrack: VideoTrack?,
+    isFrontCamera: Boolean,
+    isCameraEnabled: Boolean,
     avatarUrl: String?,
     partnerDisplayName: String
 ) {
-    Box(
+    var secondsElapsed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(CallManager.isPeerConnected, CallManager.connectedAtTimestamp) {
+        if (CallManager.isPeerConnected) {
+            val baseElapsed = if (CallManager.connectedAtTimestamp > 0L) {
+                ((System.currentTimeMillis() - CallManager.connectedAtTimestamp) / 1000L).toInt().coerceAtLeast(0)
+            } else {
+                0
+            }
+            secondsElapsed = baseElapsed
+            while (true) {
+                delay(1000L)
+                secondsElapsed++
+            }
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF121214)),
-        contentAlignment = Alignment.Center
+            .background(Color(0xFF121214))
     ) {
+        val selfPipWidth = (maxWidth * 0.29f).coerceIn(34.dp, 76.dp)
+        val selfPipHeight = (maxHeight * 0.29f).coerceIn(48.dp, 108.dp)
+
+        // 1. Partner Video or Avatar
         if (isVideoMode && remoteVideoTrack != null) {
             WebRtcVideoRenderer(
                 videoTrack = remoteVideoTrack,
@@ -268,7 +334,10 @@ internal fun SystemPipVideoView(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Box(
                     modifier = Modifier
                         .size(54.dp)
@@ -294,12 +363,57 @@ internal fun SystemPipVideoView(
                 )
             }
         }
+
+        // 2. Top-Left Live Call Timer Pill (Replaces bottom black bar)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+                .clip(RoundedCornerShape(50.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = if (CallManager.isPeerConnected) formatCallDuration(secondsElapsed) else "Live",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White
+            )
+        }
+
+        // 3. Bottom-Right Sharp Rectangular Self-View inside System PiP
+        if (isVideoMode && localVideoTrack != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(width = selfPipWidth, height = selfPipHeight)
+                    .background(Color(0xFF1E1F22)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isCameraEnabled) {
+                    WebRtcVideoRenderer(
+                        videoTrack = localVideoTrack,
+                        mirror = isFrontCamera,
+                        isOverlay = true,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.VideocamOff,
+                        contentDescription = "Camera Off",
+                        tint = Color(0xFFB0B3B8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
 /**
- * Draggable Floating Mini-Window (In-App Picture-in-Picture) shown when user minimizes
- * an active Voice or Video call so they can browse chats while the call stays live.
+ * Compact Floating Pill shown when user minimizes an active Voice Call
+ * (Video Calls use the single native Android System PiP directly).
  */
 @Composable
 fun FloatingCallPipOverlay(
@@ -309,8 +423,6 @@ fun FloatingCallPipOverlay(
     val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
     val partnerDisplayName = if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
-    val isVideoMode = CallManager.isVideoMode
-    val remoteVideoTrack = WebRtcEngine.remoteVideoTrackState
 
     var secondsElapsed by remember { mutableIntStateOf(0) }
     LaunchedEffect(CallManager.isPeerConnected, CallManager.connectedAtTimestamp) {
@@ -333,16 +445,16 @@ fun FloatingCallPipOverlay(
         val screenWidthPx = with(density) { maxWidth.toPx() }
         val screenHeightPx = with(density) { maxHeight.toPx() }
 
-        val cardWidthDp = if (isVideoMode) 124.dp else 168.dp
-        val cardHeightDp = if (isVideoMode) 176.dp else 64.dp
+        val cardWidthDp = 168.dp
+        val cardHeightDp = 64.dp
         val cardWidthPx = with(density) { cardWidthDp.toPx() }
         val cardHeightPx = with(density) { cardHeightDp.toPx() }
         val marginPx = with(density) { 14.dp.toPx() }
-        val topSafePx = with(density) { 52.dp.toPx() }
-        val bottomSafePx = with(density) { 88.dp.toPx() }
+        val topSafePx = with(density) { 16.dp.toPx() }
+        val bottomSafePx = with(density) { 24.dp.toPx() }
 
-        var offsetX by remember(isVideoMode) { mutableFloatStateOf(screenWidthPx - cardWidthPx - marginPx) }
-        var offsetY by remember(isVideoMode) { mutableFloatStateOf(topSafePx) }
+        var offsetX by remember { mutableFloatStateOf(screenWidthPx - cardWidthPx - marginPx) }
+        var offsetY by remember { mutableFloatStateOf(with(density) { 52.dp.toPx() }) }
 
         val clampedX = offsetX.coerceIn(marginPx, (screenWidthPx - cardWidthPx - marginPx).coerceAtLeast(marginPx))
         val clampedY = offsetY.coerceIn(topSafePx, (screenHeightPx - cardHeightPx - bottomSafePx).coerceAtLeast(topSafePx))
@@ -362,18 +474,11 @@ fun FloatingCallPipOverlay(
             modifier = Modifier
                 .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
                 .size(width = cardWidthDp, height = cardHeightDp)
-                .then(
-                    if (isVideoMode) {
-                        Modifier.background(Color(0xFF1E1F22))
-                    } else {
-                        Modifier
-                            .shadow(14.dp, RoundedCornerShape(20.dp))
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0xFF1E1F22))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(20.dp))
-                    }
-                )
-                .pointerInput(screenWidthPx, screenHeightPx, isVideoMode) {
+                .shadow(14.dp, RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xFF1E1F22))
+                .border(1.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(20.dp))
+                .pointerInput(screenWidthPx, screenHeightPx) {
                     detectDragGestures(
                         onDragEnd = {
                             val midX = screenWidthPx / 2f
@@ -391,125 +496,73 @@ fun FloatingCallPipOverlay(
                 }
                 .clickable { onExpand() }
         ) {
-            if (isVideoMode) {
-                if (remoteVideoTrack != null) {
-                    WebRtcVideoRenderer(
-                        videoTrack = remoteVideoTrack,
-                        mirror = false,
-                        isOverlay = true,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF2C2D32)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!avatarUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = avatarUrl,
                                 contentDescription = "Partner",
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape),
+                                modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
                             )
                         }
                     }
-                }
 
-                // Bottom Overlay Strip on Video Mini-Card
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (CallManager.isPeerConnected) formatCallDuration(secondsElapsed) else "Live",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                    Icon(
-                        imageVector = Icons.Default.OpenInFull,
-                        contentDescription = "Expand",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            } else {
-                // Compact Floating Pill for Voice Call
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF2C2D32)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (!avatarUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = avatarUrl,
-                                    contentDescription = "Partner",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            }
-                        }
-
-                        Column {
-                            Text(
-                                text = partnerDisplayName,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (CallManager.isPeerConnected) {
-                                    formatCallDuration(secondsElapsed)
-                                } else {
-                                    "Ringing..."
-                                },
-                                fontSize = 11.sp,
-                                color = Color(0xFF50FF8A),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFE53935))
-                            .bounceClick(scaleDown = 0.90f) {
-                                onEndCall()
+                    Column {
+                        Text(
+                            text = partnerDisplayName,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (CallManager.isPeerConnected) {
+                                formatCallDuration(secondsElapsed)
+                            } else {
+                                "Ringing..."
                             },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CallEnd,
-                            contentDescription = "End Call",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            fontSize = 11.sp,
+                            color = Color(0xFF50FF8A),
+                            fontWeight = FontWeight.Medium
                         )
                     }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE53935))
+                        .bounceClick(scaleDown = 0.90f) {
+                            onEndCall()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CallEnd,
+                        contentDescription = "End Call",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
