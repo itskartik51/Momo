@@ -132,16 +132,17 @@ class CallService : Service() {
         val statusText = when {
             isConnected && CallManager.isVideoMode -> "Ongoing video call"
             isConnected -> "Ongoing voice call"
+            CallManager.connectionStage.isNotBlank() -> CallManager.connectionStage
             CallManager.isConnecting -> "Connecting..."
-            else -> "Ringing..."
+            else -> "Calling..."
         }
 
         val muteLabel = if (CallManager.isMuted) "Unmute" else "Mute"
-        val audioRouteLabel = when {
-            AudioMan.isWiredConnected -> "Headphones"
-            AudioMan.isBluetoothConnected -> "Bluetooth"
-            AudioMan.isSpeakerOn -> "Speaker On"
-            else -> "Speaker"
+        val audioRouteLabel = when (AudioMan.currentDevice) {
+            CallAudioDevice.WIRED -> "Headphones"
+            CallAudioDevice.BLUETOOTH -> "Bluetooth"
+            CallAudioDevice.SPEAKER -> "Speaker On"
+            CallAudioDevice.EARPIECE -> "Speaker"
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
