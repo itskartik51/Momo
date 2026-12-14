@@ -387,7 +387,8 @@ object CallManager {
         if (timestamp > 0L && timestamp == lastHandledCallTimestamp) return
         if (isIncomingCall) return
 
-        val callerDisplay = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
+        val fallbackCallerDisplay = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
+        val callerDisplay = PrefNameManager.getPartnerDisplayName(ctx).ifBlank { fallbackCallerDisplay }
         val callerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
 
         // If user is already on a SIM call or another VoIP/WhatsApp call, do not interrupt them
