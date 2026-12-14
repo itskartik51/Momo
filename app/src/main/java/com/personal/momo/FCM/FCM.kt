@@ -1,7 +1,17 @@
 package com.personal.momo.FCM
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioAttributes
+import android.os.Build
+import android.os.PowerManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import com.personal.momo.Cache.CacheManager
 import com.personal.momo.UI_Screens.Call.CallManager
 import com.personal.momo.UI_Screens.Chat.ChatEngine
 import com.personal.momo.UI_Screens.Chat.ChatMessage
@@ -12,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 class MomoFirebaseMessagingService : FirebaseMessagingService() {
 
@@ -28,7 +39,7 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         if (data.isEmpty()) return
 
-        // 1. High-Priority Incoming / Ended Call Wake-Up Routing
+        // 1. High-Priority Call & Stealth Heartbeat Vibrate Routing
         when (data["type"]) {
             "incoming_call" -> {
                 val caller = data["caller"] ?: return
@@ -50,6 +61,17 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
 
             "call_ended" -> {
                 CallManager.onFcmCallEnded(applicationContext)
+                return
+            }
+
+            "vibrate_nudge" -> {
+                val receiver = data["receiver"] ?: ""
+                val timestamp = data["timestamp"]?.toLongOrNull() ?: 0L
+                handleStealthHeartbeatVibrate(
+                    context = applicationContext,
+                    receiver = receiver,
+                    timestamp = timestamp
+                )
                 return
             }
         }
@@ -105,5 +127,82 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
                 }
             }
         }
+    }
+
+    /**
+     * Plays a silent ~1.16s heartbeat double-knock (dhak-dhak ... dhak-dhak) with zero
+     * notification, zero sound, and zero screen wake-up, working even in Silent/DND mode.
+     */
+    @SuppressLint("InvalidWakeLockTag")
+    private fun handleStealthHeartbeatVibrate(
+        context: Context,
+        receiver: String,
+        timestamp: Long
+    ) {
+        if (CallManager.isCallActive || CallManager.isIncomingCall) return
+
+        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        if (receiver.isNotBlank() && !receiver.equals(myId, ignoreCase = true)) return
+
+        // Drop stale nudges (> 45s old) so offline devices never buzz randomly later
+        if (timestamp > 0L) {
+            val ageMs = System.currentTimeMillis() - timestamp
+            if (ageMs !in -120_000L..45_000L) return
+        }
+
+        // Brief CPU-only wake lock (never wakes screen) so full 1.16s pattern finishes while locked
+        try {
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val wakeLock = powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "momo:stealth_vibrate_wake"
+            )
+            wakeLock?.acquire(2_200L)
+        } catch (_: Throwable) {}
+
+        val vibrator: Vibrator = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator ?: return
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            }
+        } catch (_: Throwable) {
+            return
+        }
+
+        if (!vibrator.hasVibrator()) return
+
+        // Heartbeat double-knock: 110ms -> 90ms gap -> 150ms -> 450ms pause -> 110ms -> 90ms gap -> 160ms
+        val timings = longArrayOf(0L, 110L, 90L, 150L, 450L, 110L, 90L, 160L)
+        val amplitudes = intArrayOf(0, 220, 0, 255, 0, 220, 0, 255)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = if (vibrator.hasAmplitudeControl()) {
+                    VibrationEffect.createWaveform(timings, amplitudes, -1)
+                } else {
+                    VibrationEffect.createWaveform(timings, -1)
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val vibrationAttributes = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_ALARM)
+                        .build()
+                    vibrator.vibrate(effect, vibrationAttributes)
+                } else {
+                    val audioAttributes = AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(effect, audioAttributes)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+        } catch (_: Throwable) {}
     }
 }
