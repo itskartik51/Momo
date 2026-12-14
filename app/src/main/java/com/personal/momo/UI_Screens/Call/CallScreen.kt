@@ -77,6 +77,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
 
@@ -87,9 +89,20 @@ fun ActiveCallScreen(
     isSystemPipMode: Boolean = false
 ) {
     val context = LocalContext.current
-    val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+    val fallbackAvatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+    val partnerChatAvatar by PrefProfileManager.partnerAvatarUrlFlow.collectAsState()
+    val avatarUrl = partnerChatAvatar.ifBlank { fallbackAvatarUrl }
+
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
-    val partnerDisplayName = if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
+    val dynamicPartnerName by PrefNameManager.partnerDisplayNameFlow.collectAsState()
+    val partnerDisplayName = dynamicPartnerName.ifBlank {
+        if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
+    }
+
+    LaunchedEffect(Unit) {
+        PrefNameManager.init(context)
+        PrefProfileManager.init(context)
+    }
 
     var secondsElapsed by remember { mutableIntStateOf(0) }
     var isHoldActive by remember { mutableStateOf(false) }
