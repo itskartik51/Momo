@@ -3,8 +3,10 @@ package com.personal.momo.UI_Screens.Call
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.telephony.TelephonyManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,7 +46,8 @@ import java.util.Locale
 
 /**
  * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, FCM Wake-Up,
- * WhatsApp-style Calling -> Ringing -> Connecting handshakes, and Two-Way Voice <-> Video Switch.
+ * WhatsApp-style Calling -> Ringing -> Connecting / On another call / Declined handshakes,
+ * Native Missed Call notifications, and Two-Way Voice <-> Video Switch.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
@@ -72,12 +75,14 @@ object CallManager {
     private var isSessionReadyForOffer: Boolean = false
     private var isOfferDispatched: Boolean = false
     private var isSignalingListening: Boolean = false
+    private var isTerminalNoticeActive: Boolean = false
     private var lastHandledCallTimestamp: Long = 0L
     var connectedAtTimestamp: Long = 0L
     private var appContext: Context? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var feedbackClearRunnable: Runnable? = null
+    private var terminalDismissRunnable: Runnable? = null
 
     private const val STALE_FCM_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
@@ -96,7 +101,7 @@ object CallManager {
         }
 
         WebRtcEngine.onIceStateChanged = { state ->
-            if (isCallActive && !isPeerConnected) {
+            if (isCallActive && !isPeerConnected && !isTerminalNoticeActive) {
                 when (state) {
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
                         connectionStage = "Reconnecting..."
@@ -107,14 +112,14 @@ object CallManager {
                         }
                     }
                 }
-            } else if (isCallActive && isPeerConnected && state == PeerConnection.IceConnectionState.DISCONNECTED) {
+            } else if (isCallActive && isPeerConnected && !isTerminalNoticeActive && state == PeerConnection.IceConnectionState.DISCONNECTED) {
                 isConnecting = true
                 connectionStage = "Reconnecting..."
             }
         }
 
         WebRtcEngine.onPeerConnected = {
-            if (isCallActive) {
+            if (isCallActive && !isTerminalNoticeActive) {
                 isConnecting = false
                 isPeerConnected = true
                 connectionStage = ""
@@ -143,6 +148,73 @@ object CallManager {
         WebRtcEngine.onConnectionFailed = {
             CallSounds.stopDialTone()
         }
+    }
+
+    /**
+     * Checks whether the device is currently busy on a normal SIM call (READ_PHONE_STATE)
+     * or another VoIP/WhatsApp call (AudioManager mode).
+     */
+    private fun isDeviceBusyOnAnotherCall(context: Context): Boolean {
+        if (isCallActive) return true
+
+        val ctx = context.applicationContext
+        try {
+            val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+            if (mode == AudioManager.MODE_IN_CALL ||
+                mode == AudioManager.MODE_IN_COMMUNICATION ||
+                mode == AudioManager.MODE_RINGTONE
+            ) {
+                return true
+            }
+        } catch (_: Exception) {}
+
+        val hasPhoneStatePerm = ContextCompat.checkSelfPermission(
+            ctx,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasPhoneStatePerm) {
+            try {
+                val telephonyManager = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                @Suppress("DEPRECATION")
+                val state = telephonyManager?.callState ?: TelephonyManager.CALL_STATE_IDLE
+                if (state == TelephonyManager.CALL_STATE_OFFHOOK || state == TelephonyManager.CALL_STATE_RINGING) {
+                    return true
+                }
+            } catch (_: Exception) {}
+        }
+
+        return false
+    }
+
+    private fun cancelTerminalDismiss() {
+        terminalDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        terminalDismissRunnable = null
+        isTerminalNoticeActive = false
+    }
+
+    private fun showTerminalCallStatusAndDismiss(context: Context, statusLabel: String, delayMs: Long) {
+        if (!isCallActive || isTerminalNoticeActive) return
+        val ctx = context.applicationContext
+        isTerminalNoticeActive = true
+        isConnecting = false
+        isPeerConnected = false
+        connectionStage = statusLabel
+
+        WebRtcEngine.endSession()
+        FirestoreCallService.stopWebRtcSignaling()
+        FirestoreCallService.stopModeSwitchListener()
+        CallSounds.playBusyTone(durationMs = (delayMs - 300L).toInt().coerceAtLeast(1000))
+        try {
+            CallService.update(ctx)
+        } catch (_: Exception) {}
+
+        val runnable = Runnable {
+            leaveCallSilently(ctx)
+        }
+        terminalDismissRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     private fun showTemporaryFeedback(message: String) {
@@ -261,7 +333,7 @@ object CallManager {
     }
 
     private fun tryDispatchPreOffer() {
-        if (isLocalCaller && isCallSignalSent && isSessionReadyForOffer && !isOfferDispatched) {
+        if (isLocalCaller && isCallSignalSent && isSessionReadyForOffer && !isOfferDispatched && !isTerminalNoticeActive) {
             isOfferDispatched = true
             FirestoreCallService.startWebRtcSignaling(
                 isCaller = true,
@@ -290,6 +362,47 @@ object CallManager {
         }
     }
 
+    private fun handleIncomingCallInternal(
+        ctx: Context,
+        caller: String,
+        channel: String,
+        timestamp: Long,
+        callType: String
+    ) {
+        if (timestamp > 0L && timestamp == lastHandledCallTimestamp) return
+        if (isIncomingCall) return
+
+        val callerDisplay = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
+        val callerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
+
+        // If user is already on a SIM call or another VoIP/WhatsApp call, do not interrupt them
+        if (isDeviceBusyOnAnotherCall(ctx)) {
+            if (timestamp > 0L) lastHandledCallTimestamp = timestamp
+            FirestoreCallService.updateCallStatus("busy")
+            FirestoreCallService.logCall(
+                if (timestamp > 0L) timestamp else System.currentTimeMillis(),
+                callerCode,
+                0
+            )
+            IncomingCallNotifier.showMissedCall(ctx, callerDisplay, callType)
+            return
+        }
+
+        if (timestamp > 0L) lastHandledCallTimestamp = timestamp
+        incomingCallerName = callerDisplay
+        activeCallerCode = callerCode
+        currentChannelName = channel
+        currentCallType = callType
+        isVideoMode = (callType == "video")
+        isCallMinimized = false
+        isLocalCaller = false
+        isIncomingCall = true
+
+        WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = true)
+        IncomingCallNotifier.show(ctx, incomingCallerName, callType)
+        FirestoreCallService.updateCallStatus("ringing")
+    }
+
     fun onFcmIncomingCall(
         context: Context,
         caller: String,
@@ -308,22 +421,13 @@ object CallManager {
         val isFresh = timestamp == 0L || ageMs in -CLOCK_SKEW_TOLERANCE_MS..STALE_FCM_CALL_EXPIRY_MS
         if (!isFresh) return
 
-        if (isCallActive || isIncomingCall) return
-        if (timestamp > 0L && timestamp == lastHandledCallTimestamp) return
-        if (timestamp > 0L) lastHandledCallTimestamp = timestamp
-
-        incomingCallerName = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
-        activeCallerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
-        currentChannelName = channelName
-        currentCallType = callType
-        isVideoMode = (callType == "video")
-        isCallMinimized = false
-        isLocalCaller = false
-        isIncomingCall = true
-
-        WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = true)
-        IncomingCallNotifier.show(ctx, incomingCallerName)
-        FirestoreCallService.updateCallStatus("ringing")
+        handleIncomingCallInternal(
+            ctx = ctx,
+            caller = caller,
+            channel = channelName,
+            timestamp = timestamp,
+            callType = callType
+        )
 
         if (!isSignalingListening) {
             startSignalingListener(ctx)
@@ -332,10 +436,19 @@ object CallManager {
 
     fun onFcmCallEnded(context: Context) {
         val ctx = context.applicationContext
+        val wasUnansweredIncoming = isIncomingCall
+        val missedCaller = incomingCallerName
+        val missedType = currentCallType
+
         CallSounds.releaseAll()
         IncomingCallNotifier.cancel(ctx)
         CallService.stop(ctx)
-        if (isCallActive) {
+
+        if (wasUnansweredIncoming) {
+            isIncomingCall = false
+            IncomingCallNotifier.showMissedCall(ctx, missedCaller, missedType)
+        }
+        if (isCallActive && !isTerminalNoticeActive) {
             leaveCallSilently(ctx)
         }
         isIncomingCall = false
@@ -350,32 +463,26 @@ object CallManager {
         FirestoreCallService.startSignalingListener(
             myUserId = myId,
             onIncomingCall = { caller, channel, timestamp, callType ->
-                val isDuplicate = timestamp > 0L && timestamp == lastHandledCallTimestamp
-                if (!isCallActive && !isIncomingCall && !isDuplicate) {
-                    if (timestamp > 0L) lastHandledCallTimestamp = timestamp
-                    incomingCallerName = if (caller.equals("kanu", ignoreCase = true)) "Kanu" else "Momo"
-                    activeCallerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
-                    currentChannelName = channel
-                    currentCallType = callType
-                    isVideoMode = (callType == "video")
-                    isCallMinimized = false
-                    isLocalCaller = false
-                    isIncomingCall = true
-
-                    WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = true)
-                    IncomingCallNotifier.show(ctx, incomingCallerName)
-                    FirestoreCallService.updateCallStatus("ringing")
-                }
+                handleIncomingCallInternal(
+                    ctx = ctx,
+                    caller = caller,
+                    channel = channel,
+                    timestamp = timestamp,
+                    callType = callType
+                )
             },
             onCallRinging = {
-                if (isCallActive && isLocalCaller && !isConnecting && !isPeerConnected) {
+                if (isCallActive && isLocalCaller && !isConnecting && !isPeerConnected && !isTerminalNoticeActive) {
                     connectionStage = "Ringing..."
                     AudioMan.refreshAndRoute(ctx)
                     CallSounds.startDialTone()
+                    try {
+                        CallService.update(ctx)
+                    } catch (_: Exception) {}
                 }
             },
             onCallAccepted = {
-                if (isCallActive && isLocalCaller) {
+                if (isCallActive && isLocalCaller && !isTerminalNoticeActive) {
                     CallSounds.stopDialTone()
                     IncomingCallNotifier.cancel(ctx)
                     isConnecting = true
@@ -406,7 +513,7 @@ object CallManager {
             onCallConnected = {
                 CallSounds.releaseAll()
                 IncomingCallNotifier.cancel(ctx)
-                if (isCallActive) {
+                if (isCallActive && !isTerminalNoticeActive) {
                     isConnecting = false
                     isPeerConnected = true
                     connectionStage = ""
@@ -419,11 +526,38 @@ object CallManager {
                     } catch (_: Exception) {}
                 }
             },
+            onCallDeclined = {
+                if (isCallActive && isLocalCaller && !isPeerConnected) {
+                    showTerminalCallStatusAndDismiss(
+                        context = ctx,
+                        statusLabel = "Declined",
+                        delayMs = 2000L
+                    )
+                }
+            },
+            onCallBusy = {
+                if (isCallActive && isLocalCaller && !isPeerConnected) {
+                    showTerminalCallStatusAndDismiss(
+                        context = ctx,
+                        statusLabel = "On another call",
+                        delayMs = 2500L
+                    )
+                }
+            },
             onCallEnded = {
+                val wasUnansweredIncoming = isIncomingCall
+                val missedCaller = incomingCallerName
+                val missedType = currentCallType
+
                 CallSounds.releaseAll()
                 IncomingCallNotifier.cancel(ctx)
-                CallService.stop(ctx)
-                if (isCallActive) {
+
+                if (wasUnansweredIncoming) {
+                    isIncomingCall = false
+                    IncomingCallNotifier.showMissedCall(ctx, missedCaller, missedType)
+                }
+                if (isCallActive && !isTerminalNoticeActive) {
+                    CallService.stop(ctx)
                     leaveCallSilently(ctx)
                 }
                 isIncomingCall = false
@@ -433,6 +567,7 @@ object CallManager {
 
     fun stopSignalingListener() {
         isSignalingListening = false
+        cancelTerminalDismiss()
         CallSounds.releaseAll()
         FirestoreCallService.stopSignalingListener()
     }
@@ -446,6 +581,9 @@ object CallManager {
 
         val ctx = context.applicationContext
         appContext = ctx
+        cancelTerminalDismiss()
+        IncomingCallNotifier.clearMissedCalls(ctx)
+
         isLocalCaller = true
         isCallSignalSent = false
         isSessionReadyForOffer = false
@@ -481,7 +619,6 @@ object CallManager {
             callType = callType,
             onReady = {
                 isSessionReadyForOffer = true
-                // Re-enforce selected audio route immediately after WebRTC audio module initializes
                 AudioMan.refreshAndRoute(ctx)
                 tryDispatchPreOffer()
             }
@@ -510,7 +647,9 @@ object CallManager {
     fun acceptIncomingCall(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        cancelTerminalDismiss()
         IncomingCallNotifier.cancel(ctx)
+        IncomingCallNotifier.clearMissedCalls(ctx)
         CallSounds.stopIncomingRingtone()
         isLocalCaller = false
         isIncomingCall = false
@@ -566,7 +705,7 @@ object CallManager {
         FirestoreCallService.logCall(cutTimestamp, activeCallerCode, 0)
         FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.stopModeSwitchListener()
-        FirestoreCallService.updateCallStatus("ended")
+        FirestoreCallService.updateCallStatus("declined")
 
         AudioMan.stop(ctx)
         WebRtcEngine.endSession()
@@ -574,24 +713,29 @@ object CallManager {
 
     fun endCall(context: Context) {
         val ctx = context.applicationContext
+        val wasShowingTerminal = isTerminalNoticeActive
+        cancelTerminalDismiss()
+
         IncomingCallNotifier.cancel(ctx)
         CallService.stop(ctx)
         CallSounds.releaseAll()
 
-        if (isPeerConnected && connectedAtTimestamp > 0L) {
-            val durationSeconds = ((System.currentTimeMillis() - connectedAtTimestamp) / 1000).toInt()
-            val finalDuration = if (durationSeconds > 0) durationSeconds else 1
-            FirestoreCallService.logCall(connectedAtTimestamp, activeCallerCode, finalDuration)
-        } else {
-            val cutTimestamp = System.currentTimeMillis()
-            FirestoreCallService.logCall(cutTimestamp, activeCallerCode, 0)
+        if (!wasShowingTerminal) {
+            if (isPeerConnected && connectedAtTimestamp > 0L) {
+                val durationSeconds = ((System.currentTimeMillis() - connectedAtTimestamp) / 1000).toInt()
+                val finalDuration = if (durationSeconds > 0) durationSeconds else 1
+                FirestoreCallService.logCall(connectedAtTimestamp, activeCallerCode, finalDuration)
+            } else {
+                val cutTimestamp = System.currentTimeMillis()
+                FirestoreCallService.logCall(cutTimestamp, activeCallerCode, 0)
+            }
+            FirestoreCallService.updateCallStatus("ended")
         }
 
         AudioMan.stop(ctx)
         WebRtcEngine.endSession()
         FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.stopModeSwitchListener()
-        FirestoreCallService.updateCallStatus("ended")
 
         isCallActive = false
         isConnecting = false
@@ -608,6 +752,7 @@ object CallManager {
 
     fun resetAudioAndCallState(context: Context) {
         val ctx = context.applicationContext
+        cancelTerminalDismiss()
         IncomingCallNotifier.cancel(ctx)
         CallService.stop(ctx)
         CallSounds.releaseAll()
@@ -634,6 +779,7 @@ object CallManager {
 
     private fun leaveCallSilently(context: Context) {
         val ctx = context.applicationContext
+        cancelTerminalDismiss()
         IncomingCallNotifier.cancel(ctx)
         CallService.stop(ctx)
         CallSounds.releaseAll()
