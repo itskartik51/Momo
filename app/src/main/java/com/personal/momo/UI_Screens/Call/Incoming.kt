@@ -417,8 +417,8 @@ object IncomingCallNotifier {
             .setImportant(true)
             .build()
 
-        // Direct Incoming Call UI Intent (Opens IncomingCallView directly over lock screen)
-        val fullScreenIntent = Intent(appCtx, MainActivity::class.java).apply {
+        // Direct Incoming Call UI Intent (Opens dedicated CallActivity directly over lock screen)
+        val fullScreenIntent = Intent(appCtx, CallActivity::class.java).apply {
             action = ACTION_INCOMING_CALL
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -440,8 +440,8 @@ object IncomingCallNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Direct Accept Action
-        val acceptIntent = Intent(appCtx, MainActivity::class.java).apply {
+        // Direct Accept Action into dedicated CallActivity
+        val acceptIntent = Intent(appCtx, CallActivity::class.java).apply {
             action = ACTION_ACCEPT
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -532,7 +532,7 @@ object IncomingCallNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val callBackIntent = Intent(appCtx, MainActivity::class.java).apply {
+        val callBackIntent = Intent(appCtx, CallActivity::class.java).apply {
             action = ACTION_CALL_BACK
             putExtra(EXTRA_CALL_TYPE, callType)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
