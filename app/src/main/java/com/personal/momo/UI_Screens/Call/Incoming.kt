@@ -75,6 +75,12 @@ fun IncomingCallView(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
+    val incomingSubtitle = if (CallManager.isVideoMode) {
+        "Incoming Video Call..."
+    } else {
+        "Incoming Voice Call..."
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -120,7 +126,7 @@ fun IncomingCallView(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Incoming Voice Call...",
+                text = incomingSubtitle,
                 fontSize = 15.sp,
                 color = Color(0xFF9E9E9E),
                 fontWeight = FontWeight.Medium
@@ -321,17 +327,52 @@ private fun SwipeUpCallButton(
 object IncomingCallNotifier {
     const val CHANNEL_ID = "momo_call_v2"
     const val NOTIFICATION_ID = 9110
+
+    const val MISSED_CALL_CHANNEL_ID = "momo_missed_calls_v1"
+    const val MISSED_CALL_NOTIFICATION_ID = 9115
+
     const val ACTION_ACCEPT = "com.personal.momo.action.ACCEPT_CALL"
     const val ACTION_DECLINE = "com.personal.momo.action.DECLINE_CALL"
     const val ACTION_INCOMING_CALL = "com.personal.momo.action.INCOMING_CALL"
+    const val ACTION_CALL_BACK = "com.personal.momo.action.CALL_BACK"
+    const val ACTION_OPEN_MISSED_CALL = "com.personal.momo.action.OPEN_MISSED_CALL"
+    const val ACTION_CLEAR_MISSED_CALL = "com.personal.momo.action.CLEAR_MISSED_CALL"
+    const val EXTRA_CALL_TYPE = "extra_call_type"
+
+    private const val PREFS_NAME = "momo_missed_call_prefs"
+    private const val KEY_MISSED_COUNT = "missed_call_count"
+
+    /**
+     * Registers a dedicated "Missed Calls" channel in Android System Notification Settings
+     * so the user can toggle Missed Call alerts independently of Incoming Call alerts.
+     */
+    fun ensureMissedCallChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val notificationManager =
+                context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return
+            val channel = NotificationChannel(
+                MISSED_CALL_CHANNEL_ID,
+                "Missed Calls",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts for unanswered calls or calls received while on another call"
+                enableVibration(true)
+                setShowBadge(true)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
 
     @SuppressLint("InvalidWakeLockTag")
-    fun show(context: Context, callerName: String) {
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    fun show(context: Context, callerName: String, callType: String = "audio") {
+        val appCtx = context.applicationContext
+        val notificationManager = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         // Instant hardware screen turn-on via WakeLock
         try {
-            val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val powerManager = appCtx.getSystemService(Context.POWER_SERVICE) as PowerManager
             @Suppress("DEPRECATION")
             val wakeLock = powerManager.newWakeLock(
                 PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
@@ -352,7 +393,7 @@ object IncomingCallNotifier {
 
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Incoming Voice Calls",
+                "Incoming Voice & Video Calls",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "High-priority incoming call banner and lock screen wake up"
@@ -365,55 +406,56 @@ object IncomingCallNotifier {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val permission = ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
+            val permission = ContextCompat.checkSelfPermission(appCtx, android.Manifest.permission.POST_NOTIFICATIONS)
             if (permission != PackageManager.PERMISSION_GRANTED) return
         }
 
         val safeCallerName = callerName.ifBlank { "Momo" }
+        val callLabel = if (callType == "video") "Incoming Video Call..." else "Incoming Voice Call..."
         val callerPerson = Person.Builder()
             .setName(safeCallerName)
             .setImportant(true)
             .build()
 
         // Direct Incoming Call UI Intent (Opens IncomingCallView directly over lock screen)
-        val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
+        val fullScreenIntent = Intent(appCtx, MainActivity::class.java).apply {
             action = ACTION_INCOMING_CALL
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val fullScreenPendingIntent = PendingIntent.getActivity(
-            context,
+            appCtx,
             101,
             fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         // Silent Decline Action (BroadcastReceiver cuts call without launching activity)
-        val declineIntent = Intent(context, CallActionReceiver::class.java).apply {
+        val declineIntent = Intent(appCtx, CallActionReceiver::class.java).apply {
             action = ACTION_DECLINE
         }
         val declinePendingIntent = PendingIntent.getBroadcast(
-            context,
+            appCtx,
             102,
             declineIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         // Direct Accept Action
-        val acceptIntent = Intent(context, MainActivity::class.java).apply {
+        val acceptIntent = Intent(appCtx, MainActivity::class.java).apply {
             action = ACTION_ACCEPT
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val acceptPendingIntent = PendingIntent.getActivity(
-            context,
+            appCtx,
             103,
             acceptIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val callStyleNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val callStyleNotification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .setContentTitle(safeCallerName)
-            .setContentText("Incoming Voice Call...")
+            .setContentText(callLabel)
             .setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(
                     callerPerson,
@@ -434,10 +476,10 @@ object IncomingCallNotifier {
         try {
             notificationManager.notify(NOTIFICATION_ID, callStyleNotification)
         } catch (_: Throwable) {
-            val fallbackNotification = NotificationCompat.Builder(context, CHANNEL_ID)
+            val fallbackNotification = NotificationCompat.Builder(appCtx, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_phone_call)
                 .setContentTitle(safeCallerName)
-                .setContentText("Incoming Voice Call...")
+                .setContentText(callLabel)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -453,8 +495,103 @@ object IncomingCallNotifier {
         }
     }
 
+    /**
+     * Posts a native Android Missed Call notification using the system missed-call icon,
+     * independent "Missed Calls" settings channel, live count, and one-tap Call Back action.
+     */
+    fun showMissedCall(context: Context, callerName: String, callType: String = "audio") {
+        val appCtx = context.applicationContext
+        ensureMissedCallChannel(appCtx)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val permission = ContextCompat.checkSelfPermission(appCtx, android.Manifest.permission.POST_NOTIFICATIONS)
+            if (permission != PackageManager.PERMISSION_GRANTED) return
+        }
+
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val newCount = prefs.getInt(KEY_MISSED_COUNT, 0) + 1
+        prefs.edit().putInt(KEY_MISSED_COUNT, newCount).apply()
+
+        val safeCallerName = callerName.ifBlank { "Momo" }
+        val subtitle = if (newCount > 1) {
+            "$newCount missed calls"
+        } else if (callType == "video") {
+            "Missed video call"
+        } else {
+            "Missed voice call"
+        }
+
+        val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+            action = ACTION_OPEN_MISSED_CALL
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            appCtx,
+            110,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val callBackIntent = Intent(appCtx, MainActivity::class.java).apply {
+            action = ACTION_CALL_BACK
+            putExtra(EXTRA_CALL_TYPE, callType)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val callBackPendingIntent = PendingIntent.getActivity(
+            appCtx,
+            111,
+            callBackIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val clearIntent = Intent(appCtx, CallActionReceiver::class.java).apply {
+            action = ACTION_CLEAR_MISSED_CALL
+        }
+        val clearPendingIntent = PendingIntent.getBroadcast(
+            appCtx,
+            112,
+            clearIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(appCtx, MISSED_CALL_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_missed_call)
+            .setContentTitle(safeCallerName)
+            .setContentText(subtitle)
+            .setNumber(newCount)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setColor(android.graphics.Color.parseColor("#E53935"))
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .setDeleteIntent(clearPendingIntent)
+            .addAction(android.R.drawable.ic_menu_call, "Call back", callBackPendingIntent)
+            .build()
+
+        val notificationManager = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        try {
+            notificationManager.notify(MISSED_CALL_NOTIFICATION_ID, notification)
+        } catch (_: Throwable) {}
+    }
+
+    fun clearMissedCalls(context: Context) {
+        val appCtx = context.applicationContext
+        resetMissedCallCount(appCtx)
+        val notificationManager = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        notificationManager?.cancel(MISSED_CALL_NOTIFICATION_ID)
+    }
+
+    fun resetMissedCallCount(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_MISSED_COUNT, 0).apply()
+    }
+
     fun cancel(context: Context) {
-        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notificationManager =
+            context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancel(NOTIFICATION_ID)
     }
 }
@@ -462,9 +599,14 @@ object IncomingCallNotifier {
 class CallActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         val ctx = context ?: return
-        if (intent?.action == IncomingCallNotifier.ACTION_DECLINE) {
-            IncomingCallNotifier.cancel(ctx)
-            CallManager.declineIncomingCall(ctx)
+        when (intent?.action) {
+            IncomingCallNotifier.ACTION_DECLINE -> {
+                IncomingCallNotifier.cancel(ctx)
+                CallManager.declineIncomingCall(ctx)
+            }
+            IncomingCallNotifier.ACTION_CLEAR_MISSED_CALL -> {
+                IncomingCallNotifier.resetMissedCallCount(ctx)
+            }
         }
     }
 }
