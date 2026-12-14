@@ -61,7 +61,8 @@ import kotlin.math.roundToInt
 
 /**
  * Dedicated Video Call UI Stage:
- * - Edge-to-edge full-screen remote video with clean gradient readability scrims
+ * - Full-screen remote video with clean gradient readability scrims
+ * - Calling / Ringing / Connecting avatar stage until remote video frames arrive
  * - Direct frameless sharp rectangular self-view camera preview that smoothly shifts
  *   to avoid top/bottom controls and returns to the exact user-preferred spot when controls hide.
  */
@@ -74,13 +75,14 @@ internal fun VideoCallStage(
     areVideoControlsVisible: Boolean,
     avatarUrl: String?,
     partnerDisplayName: String,
+    callStatusText: String,
     screenWidthPx: Float,
     screenHeightPx: Float
 ) {
     val density = LocalDensity.current
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Full-Screen Remote Video (or Connecting Video Avatar Stage)
+        // 1. Full-Screen Remote Video (or Calling / Ringing / Connecting Avatar Stage)
         if (remoteVideoTrack != null) {
             WebRtcVideoRenderer(
                 videoTrack = remoteVideoTrack,
@@ -153,7 +155,7 @@ internal fun VideoCallStage(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = "Connecting video...",
+                    text = callStatusText,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color(0xFF9E9E9E)
@@ -287,7 +289,7 @@ internal fun VideoCallStage(
 /**
  * Single Native Android System Picture-in-Picture View:
  * - Full-bleed partner video with no bottom black strip
- * - Clean live call timer pill at top-left
+ * - Clean live call timer / stage pill at top-left
  * - Sharp rectangular self-view preview in bottom-right corner
  * - Tapping PiP window triggers Android's native center Expand control
  */
@@ -315,6 +317,12 @@ internal fun SystemPipVideoView(
                 secondsElapsed++
             }
         }
+    }
+
+    val pipStatusBadgeText = when {
+        CallManager.isConnecting -> CallManager.connectionStage.removeSuffix("...").ifBlank { "Connecting" }
+        CallManager.isPeerConnected -> formatCallDuration(secondsElapsed)
+        else -> CallManager.connectionStage.removeSuffix("...").ifBlank { "Calling" }
     }
 
     BoxWithConstraints(
@@ -364,7 +372,7 @@ internal fun SystemPipVideoView(
             }
         }
 
-        // 2. Top-Left Live Call Timer Pill (Replaces bottom black bar)
+        // 2. Top-Left Live Call Timer / Stage Pill
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -374,7 +382,7 @@ internal fun SystemPipVideoView(
                 .padding(horizontal = 8.dp, vertical = 3.dp)
         ) {
             Text(
-                text = if (CallManager.isPeerConnected) formatCallDuration(secondsElapsed) else "Live",
+                text = pipStatusBadgeText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White
@@ -438,6 +446,12 @@ fun FloatingCallPipOverlay(
                 secondsElapsed++
             }
         }
+    }
+
+    val voicePillSubtitle = when {
+        CallManager.isConnecting -> CallManager.connectionStage.ifBlank { "Connecting..." }
+        CallManager.isPeerConnected -> formatCallDuration(secondsElapsed)
+        else -> CallManager.connectionStage.ifBlank { "Calling..." }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -535,11 +549,7 @@ fun FloatingCallPipOverlay(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (CallManager.isPeerConnected) {
-                                formatCallDuration(secondsElapsed)
-                            } else {
-                                "Ringing..."
-                            },
+                            text = voicePillSubtitle,
                             fontSize = 11.sp,
                             color = Color(0xFF50FF8A),
                             fontWeight = FontWeight.Medium
