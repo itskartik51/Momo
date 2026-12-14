@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,10 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.DataSnapshot
@@ -191,6 +194,7 @@ class MainActivity : FragmentActivity() {
                     val isLockConfigured = remember { CacheManager.isSecurityLockEnabled(this) }
                     var isUnlocked by remember { mutableStateOf(!isLockConfigured) }
                     val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+                    val rootView = LocalView.current
 
                     // Keep screen awake while call is ringing or connected
                     LaunchedEffect(CallManager.isIncomingCall, CallManager.isCallActive) {
@@ -198,6 +202,26 @@ class MainActivity : FragmentActivity() {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         } else {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+
+                    // Sync native Android System PiP parameters & edge-to-edge full-screen status bar during Video Call
+                    val isVideoCallRunning = CallManager.isCallActive && CallManager.isVideoMode
+                    LaunchedEffect(isVideoCallRunning) {
+                        syncSystemPipParams(isVideoCallRunning)
+                        if (isVideoCallRunning) {
+                            WindowCompat.setDecorFitsSystemWindows(window, false)
+                            @Suppress("DEPRECATION")
+                            window.statusBarColor = android.graphics.Color.TRANSPARENT
+                            WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars = false
+                        } else {
+                            WindowCompat.setDecorFitsSystemWindows(window, true)
+                        }
+                    }
+
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            WindowCompat.setDecorFitsSystemWindows(window, true)
                         }
                     }
 
@@ -249,7 +273,7 @@ class MainActivity : FragmentActivity() {
                     }
 
                     // Strict Priority Hierarchy:
-                    // Incoming Call > Full-Screen Active Call > Lock Gatekeeper > Main Screen (+ Floating Call PiP Overlay)
+                    // Incoming Call > Full-Screen Active Call > Lock Gatekeeper > Main Screen (+ Voice Call Floating Pill)
                     when {
                         CallManager.isIncomingCall -> {
                             IncomingCallView(
@@ -287,7 +311,9 @@ class MainActivity : FragmentActivity() {
                                     }
                                 },
                                 onMinimizeCall = {
-                                    CallManager.minimizeCall()
+                                    if (!enterVideoSystemPip()) {
+                                        CallManager.minimizeCall()
+                                    }
                                 }
                             )
                         }
@@ -344,8 +370,8 @@ class MainActivity : FragmentActivity() {
                                 // [COMPANION] Shows 6-letter code dialog only when a Hotspot guest knocks
                                 CompanionHostPairingOverlay()
 
-                                // Draggable Floating Call Mini-Window when Back was pressed during an active call
-                                if (CallManager.isCallActive && CallManager.isCallMinimized) {
+                                // Draggable Floating Pill when an active Voice Call is minimized
+                                if (CallManager.isCallActive && CallManager.isCallMinimized && !CallManager.isVideoMode) {
                                     FloatingCallPipOverlay(
                                         onExpand = {
                                             CallManager.expandCall()
@@ -363,19 +389,44 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
+    private fun buildVideoPipParams(autoEnter: Boolean): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(9, 16))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setSeamlessResizeEnabled(true)
+            builder.setAutoEnterEnabled(autoEnter)
+        }
+        return builder.build()
+    }
+
+    private fun syncSystemPipParams(isVideoCallRunning: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val params = buildVideoPipParams(autoEnter = isVideoCallRunning)
+                if (params != null) {
+                    setPictureInPictureParams(params)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun enterVideoSystemPip(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             CallManager.isCallActive &&
             CallManager.isVideoMode
         ) {
             try {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(9, 16))
-                    .build()
-                enterPictureInPictureMode(params)
+                val params = buildVideoPipParams(autoEnter = true) ?: return false
+                return enterPictureInPictureMode(params)
             } catch (_: Throwable) {}
         }
+        return false
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        enterVideoSystemPip()
     }
 
     override fun onPictureInPictureModeChanged(
