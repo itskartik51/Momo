@@ -228,6 +228,7 @@ class MainActivity : FragmentActivity() {
                             add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
                             add(android.Manifest.permission.RECORD_AUDIO)
                             add(android.Manifest.permission.CAMERA)
+                            add(android.Manifest.permission.READ_PHONE_STATE)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 add(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
@@ -260,10 +261,15 @@ class MainActivity : FragmentActivity() {
                                 this@MainActivity,
                                 android.Manifest.permission.ACCESS_FINE_LOCATION
                             ) == PackageManager.PERMISSION_GRANTED
+                            val hasPhoneStatePermission = ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                android.Manifest.permission.READ_PHONE_STATE
+                            ) == PackageManager.PERMISSION_GRANTED
 
-                            if (!hasLocationPermission) {
+                            if (!hasLocationPermission || !hasPhoneStatePermission) {
                                 permissionLauncher.launch(requiredPermissions.toTypedArray())
-                            } else {
+                            }
+                            if (hasLocationPermission) {
                                 ProximityLocationService.startService(this@MainActivity)
                             }
                         }
@@ -475,6 +481,8 @@ class MainActivity : FragmentActivity() {
     private fun startAuthorizedServices(activeIntent: Intent?) {
         if (!servicesStarted) {
             servicesStarted = true
+            // Ensure dedicated "Missed Calls" channel appears in Android Notification Settings immediately
+            IncomingCallNotifier.ensureMissedCallChannel(applicationContext)
             CallManager.startSignalingListener(applicationContext)
             ChatEngine.startEngine(applicationContext)
             // [COMPANION] Start lightweight local Hotspot listener service on Host device
@@ -668,6 +676,29 @@ class MainActivity : FragmentActivity() {
             }
             IncomingCallNotifier.ACTION_INCOMING_CALL -> {
                 isLaunchedForCall = true
+            }
+            IncomingCallNotifier.ACTION_OPEN_MISSED_CALL -> {
+                IncomingCallNotifier.clearMissedCalls(this)
+                intent.action = null
+            }
+            IncomingCallNotifier.ACTION_CALL_BACK -> {
+                val targetCallType = intent.getStringExtra(IncomingCallNotifier.EXTRA_CALL_TYPE) ?: "audio"
+                IncomingCallNotifier.clearMissedCalls(this)
+                intent.action = null
+
+                val hasAudioPerm = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                val hasCameraPerm = ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+
+                if (hasAudioPerm) {
+                    val effectiveType = if (targetCallType == "video" && hasCameraPerm) "video" else "audio"
+                    CallManager.startCall(this, callType = effectiveType)
+                }
             }
             Intent.ACTION_SEND -> {
                 handleSharedSendIntent(intent)
