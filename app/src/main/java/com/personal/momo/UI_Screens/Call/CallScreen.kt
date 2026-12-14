@@ -390,12 +390,12 @@ fun ActiveCallScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (isVideoMode) {
-                        val audioIcon = when {
-                            AudioMan.isWiredConnected -> Icons.Default.Headset
-                            AudioMan.isBluetoothConnected -> Icons.Default.Bluetooth
+                        val audioIcon = when (AudioMan.currentDevice) {
+                            CallAudioDevice.WIRED -> Icons.Default.Headset
+                            CallAudioDevice.BLUETOOTH -> Icons.Default.Bluetooth
                             else -> Icons.Default.VolumeUp
                         }
-                        val isAudioHighlighted = AudioMan.isSpeakerOn || AudioMan.isWiredConnected || AudioMan.isBluetoothConnected
+                        val isAudioHighlighted = AudioMan.isSpeakerOn
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
@@ -497,7 +497,7 @@ fun ActiveCallScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!isVideoMode) {
-                            // VOICE CALL: 4 Buttons -> Mute | Hold | Speaker | Video
+                            // VOICE CALL: 4 Buttons -> Mute | Hold | Speaker/Audio | Video
                             val isMicActive = CallManager.isMuted
                             CallDeckActionButton(
                                 icon = if (isMicActive) Icons.Default.MicOff else Icons.Default.Mic,
@@ -521,45 +521,26 @@ fun ActiveCallScreen(
                                 onClick = { isHoldActive = !isHoldActive }
                             )
 
-                            when {
-                                AudioMan.isWiredConnected -> {
-                                    CallDeckActionButton(
-                                        icon = Icons.Default.Headset,
-                                        label = "Headset",
-                                        isActive = false,
-                                        activeBg = activeCircleBg,
-                                        activeTint = activeCircleTint,
-                                        inactiveBg = inactiveCircleBg,
-                                        inactiveTint = inactiveCircleTint,
-                                        onClick = {}
-                                    )
-                                }
-                                AudioMan.isBluetoothConnected -> {
-                                    CallDeckActionButton(
-                                        icon = Icons.Default.Bluetooth,
-                                        label = "Bluetooth",
-                                        isActive = false,
-                                        activeBg = activeCircleBg,
-                                        activeTint = activeCircleTint,
-                                        inactiveBg = inactiveCircleBg,
-                                        inactiveTint = inactiveCircleTint,
-                                        onClick = {}
-                                    )
-                                }
-                                else -> {
-                                    val isSpeakerActive = AudioMan.isSpeakerOn
-                                    CallDeckActionButton(
-                                        icon = Icons.Default.VolumeUp,
-                                        label = "Speaker",
-                                        isActive = isSpeakerActive,
-                                        activeBg = activeCircleBg,
-                                        activeTint = activeCircleTint,
-                                        inactiveBg = inactiveCircleBg,
-                                        inactiveTint = inactiveCircleTint,
-                                        onClick = { AudioMan.toggleSpeaker(context) }
-                                    )
-                                }
+                            val audioBtnIcon = when (AudioMan.currentDevice) {
+                                CallAudioDevice.WIRED -> Icons.Default.Headset
+                                CallAudioDevice.BLUETOOTH -> Icons.Default.Bluetooth
+                                else -> Icons.Default.VolumeUp
                             }
+                            val audioBtnLabel = when (AudioMan.currentDevice) {
+                                CallAudioDevice.WIRED -> "Headset"
+                                CallAudioDevice.BLUETOOTH -> "Bluetooth"
+                                else -> "Speaker"
+                            }
+                            CallDeckActionButton(
+                                icon = audioBtnIcon,
+                                label = audioBtnLabel,
+                                isActive = AudioMan.isSpeakerOn,
+                                activeBg = activeCircleBg,
+                                activeTint = activeCircleTint,
+                                inactiveBg = inactiveCircleBg,
+                                inactiveTint = inactiveCircleTint,
+                                onClick = { AudioMan.toggleSpeaker(context) }
+                            )
 
                             // 4th Option: Switch to Video Call Popup Trigger
                             CallDeckActionButton(
