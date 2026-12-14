@@ -1,5 +1,7 @@
 package com.personal.momo.UI_Screens.Call
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,14 +23,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +48,23 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.Chat.EmojiText
 import com.personal.momo.UI_Screens.bounceClick
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val DialerVibrateIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "DialerVibrateIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M0 15h2V9H0v6zm3 2h2V7H3v10zm19-8v6h2V9h-2zm-3 8h2V7h-2v10zM16.5 3h-9C6.67 3 6 3.67 6 4.5v15c0 .83.67 1.5 1.5 1.5h9c.83 0 1.5-.67 1.5-1.5v-15c0-.83-.67-1.5-1.5-1.5zM16 19H8V5h8v14z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
 
 private val DialerVideoIcon: ImageVector by lazy {
     ImageVector.Builder(
@@ -73,10 +100,16 @@ private val DialerVoiceIcon: ImageVector by lazy {
 fun DialerCard(
     avatarUrl: String?,
     partnerName: String,
+    onSendVibrateNudge: () -> Boolean = { false },
     onStartVideoCall: () -> Unit,
     onStartVoiceCall: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    var isNudgeCoolingDown by remember { mutableStateOf(false) }
+    val shakeRotation = remember { Animatable(0f) }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -146,16 +179,63 @@ fun DialerCard(
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
-            // Right: (VC Icon) | (Call Icon) in Theme White/Black
+            // Right: (Vibrate Icon) | (VC Icon) | (Call Icon) in Theme White/Black
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .bounceClick(scaleDown = 0.94f) {
+                            if (!isNudgeCoolingDown) {
+                                val sent = onSendVibrateNudge()
+                                if (sent) {
+                                    isNudgeCoolingDown = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    coroutineScope.launch {
+                                        repeat(3) {
+                                            shakeRotation.animateTo(-12f, tween(55))
+                                            shakeRotation.animateTo(12f, tween(55))
+                                        }
+                                        shakeRotation.animateTo(0f, tween(55))
+                                        delay(3600L)
+                                        isNudgeCoolingDown = false
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = DialerVibrateIcon,
+                        contentDescription = "Send Silent Vibrate Nudge",
+                        tint = if (isNudgeCoolingDown) {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer {
+                                rotationZ = shakeRotation.value
+                            }
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(22.dp)
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f))
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
                         .clip(CircleShape)
                         .bounceClick(scaleDown = 0.88f) {
                             onStartVideoCall()
@@ -179,7 +259,7 @@ fun DialerCard(
 
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .bounceClick(scaleDown = 0.88f) {
                             onStartVoiceCall()
