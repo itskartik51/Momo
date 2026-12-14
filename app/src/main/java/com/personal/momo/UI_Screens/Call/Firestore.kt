@@ -1,5 +1,7 @@
 package com.personal.momo.UI_Screens.Call
 
+import android.os.Handler
+import android.os.Looper
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
@@ -21,12 +23,13 @@ data class CallLogItem(
  * Hybrid Signaling & Logging Architecture:
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
  *   (calling -> ringing -> accepted -> connected / declined / busy / ended), bidirectional
- *   WebRTC SDP/ICE renegotiation, and live Voice <-> Video switch negotiation.
+ *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, and network handover reconnect signals.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
     private val firestore: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
     private val rtdb: FirebaseDatabase by lazy { FirebaseDatabase.getInstance() }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val signalRef by lazy { rtdb.getReference("calls/current_call") }
     private var signalListener: ValueEventListener? = null
@@ -36,9 +39,11 @@ object FirestoreCallService {
     private var remoteCandidatesListener: ChildEventListener? = null
     private var remoteCandidatesNodeName: String? = null
     private var modeSwitchListener: ValueEventListener? = null
+    private var reconnectListener: ValueEventListener? = null
 
     private var lastSentOfferSdp: String = ""
     private var lastSentAnswerSdp: String = ""
+    private var lastRealtimeRefreshMs: Long = 0L
 
     private const val APP_COLLECTION = "App"
     private const val CALL_LOGS_DOCUMENT = "call_logs"
@@ -46,6 +51,7 @@ object FirestoreCallService {
     private const val MAX_CALL_LOGS = 100
     private const val STALE_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
+    private const val RTDB_REFRESH_DEBOUNCE_MS = 1500L
 
     fun sendCallSignal(
         caller: String,
@@ -98,6 +104,74 @@ object FirestoreCallService {
             "sdp" to sdp
         )
         signalRef.child(node).push().setValue(candidateMap)
+    }
+
+    /**
+     * Forces Firebase RTDB to drop a dead Wi-Fi/Cellular WebSocket immediately and bind
+     * to the newly active network interface during mid-call handovers.
+     */
+    fun refreshRealtimeConnection() {
+        val now = System.currentTimeMillis()
+        if (now - lastRealtimeRefreshMs < RTDB_REFRESH_DEBOUNCE_MS) return
+        lastRealtimeRefreshMs = now
+        try {
+            rtdb.goOffline()
+            mainHandler.postDelayed({
+                try {
+                    rtdb.goOnline()
+                } catch (_: Throwable) {}
+            }, 180L)
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Clears stale Wi-Fi/Cellular ICE candidates before dispatching a fresh ICE-restart offer.
+     */
+    fun clearIceCandidates() {
+        signalRef.child("callerCandidates").removeValue()
+        signalRef.child("calleeCandidates").removeValue()
+    }
+
+    fun sendReconnectRequest(requester: String) {
+        val payload = hashMapOf<String, Any>(
+            "requester" to requester,
+            "timestamp" to System.currentTimeMillis()
+        )
+        signalRef.child("reconnectRequest").setValue(payload)
+    }
+
+    fun clearReconnectRequest() {
+        signalRef.child("reconnectRequest").removeValue()
+    }
+
+    fun startReconnectListener(
+        myUserId: String,
+        onRemoteReconnectRequested: (requester: String, timestamp: Long) -> Unit
+    ) {
+        stopReconnectListener()
+        var lastHandledTimestamp = 0L
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                if (!snapshot.exists()) return
+                val requester = snapshot.child("requester").getValue(String::class.java) ?: ""
+                val ts = snapshot.child("timestamp").getValue(Long::class.java) ?: 0L
+                if (requester.isBlank() || requester.equals(myUserId, ignoreCase = true)) return
+                if (ts <= 0L || ts <= lastHandledTimestamp) return
+                lastHandledTimestamp = ts
+                onRemoteReconnectRequested(requester, ts)
+            }
+
+            override fun onCancelled(error: DatabaseError) {}
+        }
+
+        reconnectListener = listener
+        signalRef.child("reconnectRequest").addValueEventListener(listener)
+    }
+
+    fun stopReconnectListener() {
+        reconnectListener?.let { signalRef.child("reconnectRequest").removeEventListener(it) }
+        reconnectListener = null
     }
 
     fun sendModeSwitchRequest(requester: String, targetMode: String, status: String = "pending") {
@@ -239,6 +313,7 @@ object FirestoreCallService {
         signalRef.child("callerCandidates").removeValue()
         signalRef.child("calleeCandidates").removeValue()
         signalRef.child("modeSwitch").removeValue()
+        signalRef.child("reconnectRequest").removeValue()
     }
 
     fun startSignalingListener(
@@ -322,6 +397,7 @@ object FirestoreCallService {
     fun stopSignalingListener() {
         stopWebRtcSignaling()
         stopModeSwitchListener()
+        stopReconnectListener()
         signalListener?.let {
             signalRef.removeEventListener(it)
             signalListener = null
