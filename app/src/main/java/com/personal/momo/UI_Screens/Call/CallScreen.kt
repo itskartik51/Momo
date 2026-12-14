@@ -101,7 +101,7 @@ fun ActiveCallScreen(
     var areVideoControlsVisible by remember { mutableStateOf(true) }
     var controlsTouchCounter by remember { mutableIntStateOf(0) }
 
-    // Back press minimizes call into floating mini-window instead of cutting the call
+    // Back press minimizes call into System PiP (Video) or floating pill (Voice)
     BackHandler(enabled = !isSystemPipMode) {
         if (confirmSwitchTarget != null) {
             confirmSwitchTarget = null
@@ -177,6 +177,9 @@ fun ActiveCallScreen(
         SystemPipVideoView(
             isVideoMode = isVideoMode,
             remoteVideoTrack = remoteVideoTrack,
+            localVideoTrack = localVideoTrack,
+            isFrontCamera = isFrontCamera,
+            isCameraEnabled = isCameraEnabled,
             avatarUrl = avatarUrl,
             partnerDisplayName = partnerDisplayName
         )
@@ -334,7 +337,7 @@ fun ActiveCallScreen(
                     .fillMaxWidth()
                     .padding(top = 42.dp, start = 16.dp, end = 16.dp)
             ) {
-                // Minimize to Floating PiP Button
+                // Minimize to System PiP Button
                 Box(
                     modifier = Modifier
                         .size(38.dp)
