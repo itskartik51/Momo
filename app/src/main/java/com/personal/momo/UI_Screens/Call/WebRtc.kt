@@ -1,6 +1,11 @@
 package com.personal.momo.UI_Screens.Call
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -38,13 +43,17 @@ import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Self-contained Native WebRTC Engine:
  * - 100% Pure UDP Cloudflare TURN relay (zero TCP head-of-line blocking)
- * - 720p HD capture with automatic resolution ladder (720p -> 480p -> 360p -> 240p)
- * - Live ~300ms RTT Ping Watchdog & DSCP Audio-First QoS priority
+ * - H.264 #1 hardware codec lock (VP9 removed, VP8 kept only as last-resort backup)
+ * - 960x540 @ 24fps capture with 4-gear adaptive bitrate/FPS/resolution ladder (750 -> 360 -> 170 -> 85 kbps)
+ * - 3-metric network brain (RTT + Packet Loss % + Available Outgoing Bitrate) with asymmetric anti-flapping
+ * - Audio-First VIP QoS with untouched voice clarity & zero-upload audio mute
+ * - Live Android NetworkCallback watchdog + auto-retry for seamless Wi-Fi <-> Mobile Data handover
  */
 object WebRtcEngine {
 
@@ -53,11 +62,47 @@ object WebRtcEngine {
     private const val TURN_CACHE_DURATION_MS = 12 * 60 * 60 * 1000L // 12 hours
     private const val NATIVE_AUDIO_SAMPLE_RATE = 48_000
 
-    // Adaptive Video Bitrate Gears (bps)
-    private const val VIDEO_MIN_BITRATE_BPS = 120_000
-    private const val VIDEO_GEAR_LOW_BPS = 180_000     // Weak signal (> 300ms RTT) -> 240p/360p
-    private const val VIDEO_GEAR_MEDIUM_BPS = 480_000  // Moderate signal (190-300ms RTT) -> 480p
-    private const val VIDEO_GEAR_HIGH_BPS = 1_200_000  // Strong signal (< 190ms RTT) -> 720p HD
+    // Low-data, crisp mobile video capture & SDP downlink cap
+    private const val VIDEO_CAPTURE_WIDTH = 960
+    private const val VIDEO_CAPTURE_HEIGHT = 540
+    private const val VIDEO_CAPTURE_FPS = 24
+    private const val VIDEO_SDP_CAP_KBPS = 750
+
+    // Adaptive Video Bitrate Floor & Audio Headroom Reserve
+    private const val VIDEO_MIN_BITRATE_BPS = 45_000
+    private const val AUDIO_RESERVE_BPS = 34_000
+
+    // Anti-Flapping Hysteresis & Reconnect Timing
+    private const val STATS_POLL_INTERVAL_MS = 1500L
+    private const val GEAR_UP_STABLE_TICKS_REQUIRED = 4 // ~6 seconds of stability before stepping up
+    private const val MODERATE_DOWN_TICKS_REQUIRED = 2
+    private const val RECOVERY_DEBOUNCE_MS = 1800L
+    private const val RECONNECT_RETRY_INTERVAL_MS = 2800L
+    private const val MAX_RECONNECT_RETRIES = 12
+
+    private enum class VideoGear(
+        val level: Int,
+        val maxBitrateBps: Int,
+        val maxFps: Int,
+        val scaleDownBy: Double,
+        val degradation: RtpParameters.DegradationPreference
+    ) {
+        SURVIVAL(1, 85_000, 12, 3.0, RtpParameters.DegradationPreference.BALANCED),
+        LOW(2, 170_000, 15, 2.0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        BALANCED(3, 360_000, 20, 1.5, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        CRISP(4, 750_000, 24, 1.0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE);
+
+        companion object {
+            fun fromLevel(level: Int): VideoGear {
+                return when (level.coerceIn(1, 4)) {
+                    1 -> SURVIVAL
+                    2 -> LOW
+                    3 -> BALANCED
+                    else -> CRISP
+                }
+            }
+        }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val webrtcExecutor = Executors.newSingleThreadExecutor()
@@ -77,12 +122,19 @@ object WebRtcEngine {
     private var peerConnection: PeerConnection? = null
     private var localAudioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+    private var localAudioSender: RtpSender? = null
 
     private var videoCapturer: VideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var localVideoSource: VideoSource? = null
     private var localVideoSender: RtpSender? = null
-    private var currentVideoMaxBitrateBps: Int = VIDEO_GEAR_HIGH_BPS
+
+    private var currentVideoGear: VideoGear = VideoGear.CRISP
+    private var currentVideoMaxBitrateBps: Int = VideoGear.CRISP.maxBitrateBps
+    private var stableUpTicks: Int = 0
+    private var badDownTicks: Int = 0
+    private var prevRemotePacketsLost: Long = -1L
+    private var prevOutboundPacketsSent: Long = -1L
 
     // Reactive Compose Video Tracks for Live Renderers
     var localVideoTrackState by mutableStateOf<VideoTrack?>(null)
@@ -103,7 +155,14 @@ object WebRtcEngine {
     private val pendingRemoteCandidates = CopyOnWriteArrayList<IceCandidate>()
 
     private var statsRunnable: Runnable? = null
-    private var iceRestartRunnable: Runnable? = null
+    private var reconnectRetryRunnable: Runnable? = null
+    private var reconnectRetryAttempts: Int = 0
+    private var lastRecoveryTriggerMs: Long = 0L
+
+    // Live Android Network Watchdog for Wi-Fi <-> Mobile Data handover
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var activeNetworkHandle: Long = -1L
 
     // Signaling & State Callbacks
     var onLocalIceCandidate: ((sdpMid: String, sdpMLineIndex: Int, sdp: String) -> Unit)? = null
@@ -113,6 +172,7 @@ object WebRtcEngine {
     var onPeerDisconnected: (() -> Unit)? = null
     var onLatencyUpdated: ((latencyMs: Int) -> Unit)? = null
     var onConnectionFailed: (() -> Unit)? = null
+    var onNetworkRecoveryNeeded: ((isCaller: Boolean, reason: String) -> Unit)? = null
 
     fun hasActiveSession(): Boolean = peerConnection != null
 
@@ -239,7 +299,7 @@ object WebRtcEngine {
             isCallerRole = isCaller
             currentCallType = callType
             isRemoteDescriptionSet = false
-            currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
+            resetAdaptiveBrainState()
             pendingRemoteCandidates.clear()
 
             if (!preWarmSync(appContext)) {
@@ -265,7 +325,7 @@ object WebRtcEngine {
                 val audioConstraints = MediaConstraints().apply {
                     mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-                    mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "false"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
                 }
 
@@ -276,14 +336,16 @@ object WebRtcEngine {
 
                 localAudioTrack?.let { track ->
                     val sender = pc.addTrack(track, listOf("momo_media_stream"))
+                    localAudioSender = sender
                     sender?.let { rtpSender ->
                         try {
                             val params = rtpSender.parameters
                             for (encoding in params.encodings) {
+                                encoding.active = !isMutedState
                                 encoding.minBitrateBps = 10_000
                                 encoding.maxBitrateBps = 26_000
                                 encoding.bitratePriority = 4.0
-                                encoding.networkPriority = 3 // Priority.HIGH for voice
+                                encoding.networkPriority = 3 // Priority.HIGH for VIP audio
                             }
                             rtpSender.parameters = params
                         } catch (_: Throwable) {}
@@ -294,6 +356,7 @@ object WebRtcEngine {
                     attachLocalVideoInternal(appContext, factory, pc)
                 }
 
+                registerNetworkWatchdog(appContext)
                 mainHandler.post { onReady?.invoke() }
             } catch (t: Throwable) {
                 cleanupSessionInternal()
@@ -303,12 +366,12 @@ object WebRtcEngine {
     }
 
     /**
-     * Dynamically upgrades an active voice call to 720p adaptive video with lip-sync.
+     * Dynamically upgrades an active voice call to adaptive 540p video with lip-sync.
      */
     fun upgradeToVideoCall(context: Context, sendRenegotiationOffer: Boolean) {
         val appContext = context.applicationContext
         currentCallType = "video"
-        currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
+        resetAdaptiveBrainState()
         webrtcExecutor.execute {
             val factory = peerConnectionFactory ?: return@execute
             val pc = peerConnection ?: return@execute
@@ -338,6 +401,15 @@ object WebRtcEngine {
         }
     }
 
+    private fun resetAdaptiveBrainState() {
+        currentVideoGear = VideoGear.CRISP
+        currentVideoMaxBitrateBps = VideoGear.CRISP.maxBitrateBps
+        stableUpTicks = 0
+        badDownTicks = 0
+        prevRemotePacketsLost = -1L
+        prevOutboundPacketsSent = -1L
+    }
+
     private fun attachLocalVideoInternal(
         appContext: Context,
         factory: PeerConnectionFactory,
@@ -356,8 +428,8 @@ object WebRtcEngine {
             val vSource = factory.createVideoSource(capturer.isScreencast)
             capturer.initialize(texHelper, appContext, vSource.capturerObserver)
 
-            // Capture at 720p HD @ 24fps; WebRTC automatically downscales (720p->480p->360p->240p) under load
-            capturer.startCapture(1280, 720, 24)
+            // Capture at 960x540 @ 24fps for low CPU load, low latency, and crisp mobile clarity
+            capturer.startCapture(VIDEO_CAPTURE_WIDTH, VIDEO_CAPTURE_HEIGHT, VIDEO_CAPTURE_FPS)
 
             val vTrack = factory.createVideoTrack("momo_video_track", vSource).apply {
                 setEnabled(true)
@@ -365,14 +437,15 @@ object WebRtcEngine {
 
             val sender = pc.addTrack(vTrack, listOf("momo_media_stream"))
             sender?.let { rtpSender ->
-                applyVideoSenderGear(rtpSender, VIDEO_GEAR_HIGH_BPS)
+                applyVideoSenderGear(rtpSender, VideoGear.CRISP, VideoGear.CRISP.maxBitrateBps)
             }
 
             videoCapturer = capturer
             surfaceTextureHelper = texHelper
             localVideoSource = vSource
             localVideoSender = sender
-            currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
+            currentVideoGear = VideoGear.CRISP
+            currentVideoMaxBitrateBps = VideoGear.CRISP.maxBitrateBps
 
             mainHandler.post {
                 isFrontCameraState = isFront
@@ -382,34 +455,98 @@ object WebRtcEngine {
         } catch (_: Throwable) {}
     }
 
-    private fun applyVideoSenderGear(rtpSender: RtpSender, targetMaxBitrateBps: Int) {
+    private fun applyVideoSenderGear(
+        rtpSender: RtpSender,
+        gear: VideoGear,
+        targetMaxBitrateBps: Int
+    ) {
         try {
+            val clampedMaxBps = targetMaxBitrateBps.coerceIn(VIDEO_MIN_BITRATE_BPS, gear.maxBitrateBps)
             val params = rtpSender.parameters
-            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            params.degradationPreference = gear.degradation
             for (encoding in params.encodings) {
                 encoding.minBitrateBps = VIDEO_MIN_BITRATE_BPS
-                encoding.maxBitrateBps = targetMaxBitrateBps
-                encoding.maxFramerate = 24
+                encoding.maxBitrateBps = clampedMaxBps
+                encoding.maxFramerate = gear.maxFps
+                encoding.scaleResolutionDownBy = gear.scaleDownBy
                 encoding.bitratePriority = 1.0
-                encoding.networkPriority = 1 // Priority.LOW so audio always wins on congested towers
+                encoding.networkPriority = 1 // Priority.LOW so VIP audio always wins on congested towers
             }
             rtpSender.parameters = params
-            currentVideoMaxBitrateBps = targetMaxBitrateBps
+            currentVideoGear = gear
+            currentVideoMaxBitrateBps = clampedMaxBps
         } catch (_: Throwable) {}
     }
 
-    private fun adaptVideoGearForLatency(rttMs: Int) {
+    private fun adaptVideoGearForMetrics(
+        rttMs: Int,
+        packetLossPercent: Double,
+        availableOutgoingBitrateBps: Int
+    ) {
         val sender = localVideoSender ?: return
         if (currentCallType != "video") return
 
-        val desiredMaxBps = when {
-            rttMs > 300 -> VIDEO_GEAR_LOW_BPS
-            rttMs > 190 -> VIDEO_GEAR_MEDIUM_BPS
-            else -> VIDEO_GEAR_HIGH_BPS
+        // 1. Evaluate desired gear from RTT + Packet Loss %
+        var desiredGear = when {
+            rttMs > 330 || packetLossPercent > 6.0 -> VideoGear.SURVIVAL
+            rttMs > 230 || packetLossPercent > 3.0 -> VideoGear.LOW
+            rttMs > 150 || packetLossPercent > 1.0 -> VideoGear.BALANCED
+            else -> VideoGear.CRISP
         }
 
-        if (desiredMaxBps != currentVideoMaxBitrateBps) {
-            applyVideoSenderGear(sender, desiredMaxBps)
+        // 2. Respect live pipe capacity (keep video inside ~78% of available outgoing headroom)
+        val pipeVideoBudgetBps = if (availableOutgoingBitrateBps > 0) {
+            ((availableOutgoingBitrateBps - AUDIO_RESERVE_BPS) * 0.78)
+                .roundToInt()
+                .coerceAtLeast(VIDEO_MIN_BITRATE_BPS)
+        } else {
+            desiredGear.maxBitrateBps
+        }
+
+        if (availableOutgoingBitrateBps > 0) {
+            val pipeGear = when {
+                pipeVideoBudgetBps < 130_000 -> VideoGear.SURVIVAL
+                pipeVideoBudgetBps < 260_000 -> VideoGear.LOW
+                pipeVideoBudgetBps < 520_000 -> VideoGear.BALANCED
+                else -> VideoGear.CRISP
+            }
+            if (pipeGear.level < desiredGear.level) {
+                desiredGear = pipeGear
+            }
+        }
+
+        // 3. Asymmetric Anti-Flapping Hysteresis: fast drop on congestion, calm 1-step rise on recovery
+        var nextGear = currentVideoGear
+        if (desiredGear.level < currentVideoGear.level) {
+            stableUpTicks = 0
+            badDownTicks++
+            val isSevereDrop = rttMs > 330 ||
+                packetLossPercent > 6.0 ||
+                (currentVideoGear.level - desiredGear.level) >= 2
+            if (isSevereDrop || badDownTicks >= MODERATE_DOWN_TICKS_REQUIRED) {
+                nextGear = desiredGear
+                badDownTicks = 0
+            }
+        } else if (desiredGear.level > currentVideoGear.level) {
+            badDownTicks = 0
+            stableUpTicks++
+            if (stableUpTicks >= GEAR_UP_STABLE_TICKS_REQUIRED) {
+                nextGear = VideoGear.fromLevel(currentVideoGear.level + 1)
+                stableUpTicks = 0
+            }
+        } else {
+            badDownTicks = 0
+            stableUpTicks = 0
+        }
+
+        val targetMaxBps = minOf(nextGear.maxBitrateBps, pipeVideoBudgetBps)
+            .coerceAtLeast(VIDEO_MIN_BITRATE_BPS)
+
+        val gearChanged = nextGear != currentVideoGear
+        val bitrateShiftedSignificantly = abs(targetMaxBps - currentVideoMaxBitrateBps) >= 35_000
+
+        if (gearChanged || bitrateShiftedSignificantly) {
+            applyVideoSenderGear(sender, nextGear, targetMaxBps)
         }
     }
 
@@ -562,19 +699,17 @@ object WebRtcEngine {
         val lines = sdp.split("\r\n").toMutableList()
         var opusPayload: String? = null
         var rtpmapIndex = -1
-        var videoMediaIndex = -1
 
         for (i in lines.indices) {
             val line = lines[i]
             if (opusPayload == null && line.startsWith("a=rtpmap:") && line.contains("opus/48000", ignoreCase = true)) {
                 opusPayload = line.removePrefix("a=rtpmap:").substringBefore(" ")
                 rtpmapIndex = i
-            }
-            if (videoMediaIndex == -1 && line.startsWith("m=video ")) {
-                videoMediaIndex = i
+                break
             }
         }
 
+        // Audio SDP tuning: untouched natural voice clarity (DTX stays OFF; only explicit Mute stops audio upload)
         if (opusPayload != null && rtpmapIndex != -1) {
             val desiredParams = linkedMapOf(
                 "minptime" to "20",
@@ -615,7 +750,10 @@ object WebRtcEngine {
             }
         }
 
-        // Cap incoming video bandwidth at 1200 kbps to prevent downlink queue buildup on mobile networks
+        // Video SDP tuning: Lock H.264 #1, completely drop VP9 (+ its RTX), keep VP8 strictly as last emergency fallback
+        prioritizeH264AndRemoveVp9(lines)
+
+        // Cap incoming video bandwidth at 750 kbps to eliminate downlink queue bloat on mobile networks
         val updatedVideoIdx = lines.indexOfFirst { it.startsWith("m=video ") }
         if (updatedVideoIdx != -1) {
             var existingBandwidthIdx = -1
@@ -632,13 +770,107 @@ object WebRtcEngine {
                 }
             }
             if (existingBandwidthIdx != -1) {
-                lines[existingBandwidthIdx] = "b=AS:1200"
+                lines[existingBandwidthIdx] = "b=AS:$VIDEO_SDP_CAP_KBPS"
             } else {
-                lines.add(insertIdx, "b=AS:1200")
+                lines.add(insertIdx, "b=AS:$VIDEO_SDP_CAP_KBPS")
             }
         }
 
         return lines.joinToString("\r\n")
+    }
+
+    private fun prioritizeH264AndRemoveVp9(lines: MutableList<String>) {
+        val videoStart = lines.indexOfFirst { it.startsWith("m=video ") }
+        if (videoStart == -1) return
+
+        var videoEnd = lines.size
+        for (i in (videoStart + 1) until lines.size) {
+            if (lines[i].startsWith("m=")) {
+                videoEnd = i
+                break
+            }
+        }
+
+        val mParts = lines[videoStart].trim().split(" ")
+        if (mParts.size <= 3) return
+        val headerPrefix = mParts.take(3)
+        val allPayloadTypes = mParts.drop(3)
+
+        val ptToCodec = mutableMapOf<String, String>()
+        val rtxToApt = mutableMapOf<String, String>()
+
+        for (i in (videoStart + 1) until videoEnd) {
+            val line = lines[i]
+            if (line.startsWith("a=rtpmap:")) {
+                val rest = line.removePrefix("a=rtpmap:")
+                val pt = rest.substringBefore(" ").trim()
+                val codec = rest.substringAfter(" ", "").substringBefore("/").trim().uppercase()
+                if (pt.isNotEmpty() && codec.isNotEmpty()) {
+                    ptToCodec[pt] = codec
+                }
+            } else if (line.startsWith("a=fmtp:")) {
+                val rest = line.removePrefix("a=fmtp:")
+                val pt = rest.substringBefore(" ").trim()
+                val params = rest.substringAfter(" ", "")
+                val aptPart = params.split(";").map { it.trim() }.firstOrNull { it.startsWith("apt=") }
+                if (aptPart != null && pt.isNotEmpty()) {
+                    rtxToApt[pt] = aptPart.removePrefix("apt=").trim()
+                }
+            }
+        }
+
+        val baseVp9Pts = ptToCodec.filterValues { it == "VP9" }.keys
+        val baseH264Pts = ptToCodec.filterValues { it == "H264" }.keys
+        val baseVp8Pts = ptToCodec.filterValues { it == "VP8" }.keys
+
+        // Safety guard: never strip codecs if neither H.264 nor VP8 exists in the SDP
+        if (baseH264Pts.isEmpty() && baseVp8Pts.isEmpty()) return
+
+        val removedPts = mutableSetOf<String>()
+        removedPts.addAll(baseVp9Pts)
+        for ((rtxPt, apt) in rtxToApt) {
+            if (apt in baseVp9Pts) {
+                removedPts.add(rtxPt)
+            }
+        }
+
+        val h264Group = mutableListOf<String>()
+        val vp8Group = mutableListOf<String>()
+        val otherGroup = mutableListOf<String>()
+
+        for (pt in allPayloadTypes) {
+            if (pt in removedPts) continue
+            val codec = ptToCodec[pt]
+            val apt = rtxToApt[pt]
+            when {
+                pt in baseH264Pts || (codec == "RTX" && apt in baseH264Pts) -> h264Group.add(pt)
+                pt in baseVp8Pts || (codec == "RTX" && apt in baseVp8Pts) -> vp8Group.add(pt)
+                else -> otherGroup.add(pt)
+            }
+        }
+
+        val reorderedPts = h264Group + otherGroup + vp8Group
+        if (reorderedPts.isEmpty()) return
+
+        lines[videoStart] = (headerPrefix + reorderedPts).joinToString(" ")
+
+        if (removedPts.isNotEmpty()) {
+            val iterator = lines.listIterator(videoStart + 1)
+            var currentIndex = videoStart + 1
+            while (iterator.hasNext() && currentIndex < videoEnd) {
+                val line = iterator.next()
+                currentIndex++
+                val payloadToken = when {
+                    line.startsWith("a=rtpmap:") -> line.removePrefix("a=rtpmap:").substringBefore(" ").trim()
+                    line.startsWith("a=fmtp:") -> line.removePrefix("a=fmtp:").substringBefore(" ").trim()
+                    line.startsWith("a=rtcp-fb:") -> line.removePrefix("a=rtcp-fb:").substringBefore(" ").trim()
+                    else -> null
+                }
+                if (payloadToken != null && payloadToken in removedPts) {
+                    iterator.remove()
+                }
+            }
+        }
     }
 
     fun onRemoteAnswerReceived(sdp: String) {
@@ -680,11 +912,24 @@ object WebRtcEngine {
         pendingRemoteCandidates.clear()
     }
 
+    /**
+     * Explicit Mute stops outgoing audio track AND suspends audio RTP encoding so
+     * muted microphone consumes zero uplink bandwidth during slow-speed calls.
+     */
     fun setMute(isMuted: Boolean) {
         isMutedState = isMuted
         webrtcExecutor.execute {
             try {
                 localAudioTrack?.setEnabled(!isMuted)
+            } catch (_: Throwable) {}
+            try {
+                localAudioSender?.let { sender ->
+                    val params = sender.parameters
+                    for (encoding in params.encodings) {
+                        encoding.active = !isMuted
+                    }
+                    sender.parameters = params
+                }
             } catch (_: Throwable) {}
         }
     }
@@ -696,18 +941,21 @@ object WebRtcEngine {
     }
 
     private fun cleanupSessionInternal() {
+        unregisterNetworkWatchdog()
         stopStatsPolling()
-        cancelIceRestart()
+        cancelReconnectRetry()
         isRemoteDescriptionSet = false
-        currentVideoMaxBitrateBps = VIDEO_GEAR_HIGH_BPS
+        resetAdaptiveBrainState()
         pendingRemoteCandidates.clear()
         isMutedState = false
+        lastRecoveryTriggerMs = 0L
 
         cleanupLocalVideoInternal(peerConnection)
         mainHandler.post {
             remoteVideoTrackState = null
         }
 
+        localAudioSender = null
         try {
             localAudioTrack?.setEnabled(false)
             localAudioTrack?.dispose()
@@ -726,6 +974,124 @@ object WebRtcEngine {
         peerConnection = null
     }
 
+    private fun registerNetworkWatchdog(appContext: Context) {
+        unregisterNetworkWatchdog()
+        try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            activeNetworkHandle = -1L
+
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val handle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        network.networkHandle
+                    } else {
+                        network.hashCode().toLong()
+                    }
+                    if (activeNetworkHandle == -1L) {
+                        activeNetworkHandle = handle
+                        return
+                    }
+                    if (handle != activeNetworkHandle) {
+                        activeNetworkHandle = handle
+                        if (peerConnection != null) {
+                            triggerNetworkRecovery(reason = "network_switch", startRetryLoop = true)
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    val handle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        network.networkHandle
+                    } else {
+                        network.hashCode().toLong()
+                    }
+                    if (activeNetworkHandle == handle) {
+                        activeNetworkHandle = -2L
+                        if (peerConnection != null) {
+                            mainHandler.post {
+                                onIceStateChanged?.invoke(PeerConnection.IceConnectionState.DISCONNECTED)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(callback)
+            } else {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(request, callback)
+            }
+            connectivityManager = cm
+            networkCallback = callback
+        } catch (_: Throwable) {}
+    }
+
+    private fun unregisterNetworkWatchdog() {
+        try {
+            val cb = networkCallback
+            if (cb != null) {
+                connectivityManager?.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Throwable) {}
+        networkCallback = null
+        connectivityManager = null
+        activeNetworkHandle = -1L
+    }
+
+    private fun triggerNetworkRecovery(reason: String, startRetryLoop: Boolean) {
+        val now = System.currentTimeMillis()
+        if (now - lastRecoveryTriggerMs < RECOVERY_DEBOUNCE_MS) return
+        lastRecoveryTriggerMs = now
+
+        webrtcExecutor.execute {
+            if (peerConnection == null) return@execute
+            ensureUdpTurnServersCachedSync()
+            mainHandler.post {
+                onNetworkRecoveryNeeded?.invoke(isCallerRole, reason)
+                if (startRetryLoop) {
+                    scheduleReconnectRetry()
+                }
+            }
+        }
+    }
+
+    private fun scheduleReconnectRetry(initialDelayMs: Long = RECONNECT_RETRY_INTERVAL_MS) {
+        cancelReconnectRetry()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (peerConnection == null) {
+                    cancelReconnectRetry()
+                    return
+                }
+                if (reconnectRetryAttempts >= MAX_RECONNECT_RETRIES) {
+                    cancelReconnectRetry()
+                    return
+                }
+                reconnectRetryAttempts++
+                lastRecoveryTriggerMs = System.currentTimeMillis()
+                webrtcExecutor.execute {
+                    if (peerConnection == null) return@execute
+                    ensureUdpTurnServersCachedSync()
+                    mainHandler.post {
+                        onNetworkRecoveryNeeded?.invoke(isCallerRole, "retry_$reconnectRetryAttempts")
+                    }
+                }
+                mainHandler.postDelayed(this, RECONNECT_RETRY_INTERVAL_MS)
+            }
+        }
+        reconnectRetryRunnable = runnable
+        mainHandler.postDelayed(runnable, initialDelayMs)
+    }
+
+    private fun cancelReconnectRetry() {
+        reconnectRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRetryRunnable = null
+        reconnectRetryAttempts = 0
+    }
+
     private fun startStatsPolling() {
         stopStatsPolling()
         val runnable = object : Runnable {
@@ -735,22 +1101,83 @@ object WebRtcEngine {
                     try {
                         pc.getStats { report ->
                             var rttMs = 0
+                            var availableOutgoingBitrateBps = 0
+                            var fractionLostFromRemote: Double? = null
+                            var totalRemoteLost: Long = -1L
+                            var totalOutboundSent: Long = -1L
+
                             for (stats in report.statsMap.values) {
-                                if (stats.type == "candidate-pair") {
-                                    val state = stats.members["state"] as? String
-                                    val nominated = stats.members["nominated"] as? Boolean ?: false
-                                    if (state == "succeeded" || nominated) {
-                                        val rttSec = (stats.members["currentRoundTripTime"] as? Number)?.toDouble()
-                                        if (rttSec != null && rttSec > 0.0) {
-                                            rttMs = (rttSec * 1000.0).roundToInt().coerceAtLeast(1)
-                                            if (nominated) break
+                                when (stats.type) {
+                                    "candidate-pair" -> {
+                                        val state = stats.members["state"] as? String
+                                        val nominated = stats.members["nominated"] as? Boolean ?: false
+                                        if (state == "succeeded" || nominated) {
+                                            val rttSec = (stats.members["currentRoundTripTime"] as? Number)?.toDouble()
+                                            if (rttSec != null && rttSec > 0.0) {
+                                                rttMs = (rttSec * 1000.0).roundToInt().coerceAtLeast(1)
+                                            }
+                                            val availBps = (stats.members["availableOutgoingBitrate"] as? Number)?.toDouble()
+                                            if (availBps != null && availBps > 0.0) {
+                                                availableOutgoingBitrateBps = availBps.roundToInt()
+                                            }
+                                        }
+                                    }
+                                    "remote-inbound-rtp" -> {
+                                        val kind = (stats.members["kind"] ?: stats.members["mediaType"]) as? String
+                                        val isTargetKind = if (currentCallType == "video") {
+                                            kind.equals("video", ignoreCase = true)
+                                        } else {
+                                            kind.equals("audio", ignoreCase = true)
+                                        }
+                                        if (isTargetKind || totalRemoteLost == -1L) {
+                                            val fracLost = (stats.members["fractionLost"] as? Number)?.toDouble()
+                                            if (fracLost != null && fracLost in 0.0..1.0) {
+                                                fractionLostFromRemote = fracLost * 100.0
+                                            }
+                                            val lost = (stats.members["packetsLost"] as? Number)?.toLong()
+                                            if (lost != null && lost >= 0L) {
+                                                totalRemoteLost = lost
+                                            }
+                                        }
+                                    }
+                                    "outbound-rtp" -> {
+                                        val kind = (stats.members["kind"] ?: stats.members["mediaType"]) as? String
+                                        val isTargetKind = if (currentCallType == "video") {
+                                            kind.equals("video", ignoreCase = true)
+                                        } else {
+                                            kind.equals("audio", ignoreCase = true)
+                                        }
+                                        if (isTargetKind || totalOutboundSent == -1L) {
+                                            val sent = (stats.members["packetsSent"] as? Number)?.toLong()
+                                            if (sent != null && sent >= 0L) {
+                                                totalOutboundSent = sent
+                                            }
                                         }
                                     }
                                 }
                             }
+
+                            var packetLossPercent = fractionLostFromRemote ?: 0.0
+                            if (fractionLostFromRemote == null && totalRemoteLost >= 0L && totalOutboundSent >= 0L) {
+                                if (prevRemotePacketsLost >= 0L && prevOutboundPacketsSent >= 0L) {
+                                    val lostDelta = (totalRemoteLost - prevRemotePacketsLost).coerceAtLeast(0L)
+                                    val sentDelta = (totalOutboundSent - prevOutboundPacketsSent).coerceAtLeast(0L)
+                                    val totalDelta = sentDelta + lostDelta
+                                    if (totalDelta > 0L) {
+                                        packetLossPercent = (lostDelta.toDouble() / totalDelta.toDouble()) * 100.0
+                                    }
+                                }
+                                prevRemotePacketsLost = totalRemoteLost
+                                prevOutboundPacketsSent = totalOutboundSent
+                            }
+
                             if (rttMs > 0) {
                                 webrtcExecutor.execute {
-                                    adaptVideoGearForLatency(rttMs)
+                                    adaptVideoGearForMetrics(
+                                        rttMs = rttMs,
+                                        packetLossPercent = packetLossPercent,
+                                        availableOutgoingBitrateBps = availableOutgoingBitrateBps
+                                    )
                                 }
                                 mainHandler.post {
                                     onLatencyUpdated?.invoke(rttMs)
@@ -759,7 +1186,7 @@ object WebRtcEngine {
                         }
                     } catch (_: Throwable) {}
                 }
-                mainHandler.postDelayed(this, 1500L)
+                mainHandler.postDelayed(this, STATS_POLL_INTERVAL_MS)
             }
         }
         statsRunnable = runnable
@@ -769,21 +1196,6 @@ object WebRtcEngine {
     private fun stopStatsPolling() {
         statsRunnable?.let { mainHandler.removeCallbacks(it) }
         statsRunnable = null
-    }
-
-    private fun scheduleIceRestartIfCaller() {
-        if (!isCallerRole) return
-        cancelIceRestart()
-        val runnable = Runnable {
-            createAndSendOffer(iceRestart = true)
-        }
-        iceRestartRunnable = runnable
-        mainHandler.postDelayed(runnable, 3000L)
-    }
-
-    private fun cancelIceRestart() {
-        iceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
-        iceRestartRunnable = null
     }
 
     private val peerObserver = object : PeerConnection.Observer {
@@ -803,22 +1215,24 @@ object WebRtcEngine {
             when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
                 PeerConnection.IceConnectionState.COMPLETED -> {
-                    cancelIceRestart()
+                    cancelReconnectRetry()
                     startStatsPolling()
                     mainHandler.post {
                         onPeerConnected?.invoke()
                     }
                 }
                 PeerConnection.IceConnectionState.DISCONNECTED -> {
-                    scheduleIceRestartIfCaller()
+                    scheduleReconnectRetry(initialDelayMs = 1200L)
                 }
                 PeerConnection.IceConnectionState.FAILED -> {
+                    scheduleReconnectRetry(initialDelayMs = 600L)
                     mainHandler.post {
                         onConnectionFailed?.invoke()
                     }
                 }
                 PeerConnection.IceConnectionState.CLOSED -> {
                     stopStatsPolling()
+                    cancelReconnectRetry()
                     mainHandler.post {
                         onPeerDisconnected?.invoke()
                     }
@@ -830,13 +1244,14 @@ object WebRtcEngine {
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
-                    cancelIceRestart()
+                    cancelReconnectRetry()
                     startStatsPolling()
                     mainHandler.post {
                         onPeerConnected?.invoke()
                     }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> {
+                    scheduleReconnectRetry(initialDelayMs = 600L)
                     mainHandler.post {
                         onConnectionFailed?.invoke()
                     }
