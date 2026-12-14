@@ -342,9 +342,10 @@ object CallManager {
     }
 
     fun startSignalingListener(context: Context) {
-        appContext = context.applicationContext
+        val ctx = context.applicationContext
+        appContext = ctx
         isSignalingListening = true
-        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
 
         FirestoreCallService.startSignalingListener(
             myUserId = myId,
@@ -361,32 +362,34 @@ object CallManager {
                     isLocalCaller = false
                     isIncomingCall = true
 
-                    WebRtcEngine.preWarmAsync(context, enableVideoSupport = true)
-                    IncomingCallNotifier.show(context, incomingCallerName)
+                    WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = true)
+                    IncomingCallNotifier.show(ctx, incomingCallerName)
                     FirestoreCallService.updateCallStatus("ringing")
                 }
             },
             onCallRinging = {
                 if (isCallActive && isLocalCaller && !isConnecting && !isPeerConnected) {
                     connectionStage = "Ringing..."
+                    AudioMan.refreshAndRoute(ctx)
                     CallSounds.startDialTone()
                 }
             },
             onCallAccepted = {
                 if (isCallActive && isLocalCaller) {
                     CallSounds.stopDialTone()
-                    IncomingCallNotifier.cancel(context)
+                    IncomingCallNotifier.cancel(ctx)
                     isConnecting = true
                     connectionStage = "Connecting..."
 
                     if (!WebRtcEngine.hasActiveSession()) {
                         WebRtcEngine.startSession(
-                            context = context,
+                            context = ctx,
                             isCaller = true,
                             callType = currentCallType,
                             onReady = {
                                 isSessionReadyForOffer = true
                                 isCallSignalSent = true
+                                AudioMan.refreshAndRoute(ctx)
                                 tryDispatchPreOffer()
                             }
                         )
@@ -394,15 +397,15 @@ object CallManager {
                         tryDispatchPreOffer()
                     }
 
-                    AudioMan.refreshAndRoute(context)
+                    AudioMan.refreshAndRoute(ctx)
                     try {
-                        CallService.update(context)
+                        CallService.update(ctx)
                     } catch (_: Exception) {}
                 }
             },
             onCallConnected = {
                 CallSounds.releaseAll()
-                IncomingCallNotifier.cancel(context)
+                IncomingCallNotifier.cancel(ctx)
                 if (isCallActive) {
                     isConnecting = false
                     isPeerConnected = true
@@ -410,18 +413,18 @@ object CallManager {
                     if (connectedAtTimestamp == 0L) {
                         connectedAtTimestamp = System.currentTimeMillis()
                     }
-                    AudioMan.refreshAndRoute(context)
+                    AudioMan.refreshAndRoute(ctx)
                     try {
-                        CallService.update(context)
+                        CallService.update(ctx)
                     } catch (_: Exception) {}
                 }
             },
             onCallEnded = {
                 CallSounds.releaseAll()
-                IncomingCallNotifier.cancel(context)
-                CallService.stop(context)
+                IncomingCallNotifier.cancel(ctx)
+                CallService.stop(ctx)
                 if (isCallActive) {
-                    leaveCallSilently(context)
+                    leaveCallSilently(ctx)
                 }
                 isIncomingCall = false
             }
@@ -441,7 +444,8 @@ object CallManager {
     ) {
         if (isCallActive || isIncomingCall) return
 
-        appContext = context.applicationContext
+        val ctx = context.applicationContext
+        appContext = ctx
         isLocalCaller = true
         isCallSignalSent = false
         isSessionReadyForOffer = false
@@ -461,22 +465,24 @@ object CallManager {
         connectionStage = "Calling..."
         connectedAtTimestamp = 0L
 
-        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
         val targetId = if (myId == "kanu") "momo" else "kanu"
-        val partnerDisplayName = PrefNameManager.getPartnerDisplayName(context)
+        val partnerDisplayName = PrefNameManager.getPartnerDisplayName(ctx)
             .ifBlank { if (myId == "kanu") "Momo" else "Kanu" }
         activeCallerCode = if (myId == "kanu") 1 else 2
 
-        AudioMan.start(context, defaultToSpeaker = (callType == "video"))
-        CallService.start(context, partnerDisplayName)
-        startModeSwitchObserver(context)
+        AudioMan.start(ctx, defaultToSpeaker = (callType == "video"))
+        CallService.start(ctx, partnerDisplayName)
+        startModeSwitchObserver(ctx)
 
         WebRtcEngine.startSession(
-            context = context,
+            context = ctx,
             isCaller = true,
             callType = callType,
             onReady = {
                 isSessionReadyForOffer = true
+                // Re-enforce selected audio route immediately after WebRTC audio module initializes
+                AudioMan.refreshAndRoute(ctx)
                 tryDispatchPreOffer()
             }
         )
@@ -493,7 +499,8 @@ object CallManager {
             },
             onFailure = {
                 CallSounds.stopDialTone()
-                CallService.stop(context)
+                CallService.stop(ctx)
+                AudioMan.stop(ctx)
                 WebRtcEngine.endSession()
                 isCallActive = false
             }
@@ -501,8 +508,9 @@ object CallManager {
     }
 
     fun acceptIncomingCall(context: Context) {
-        appContext = context.applicationContext
-        IncomingCallNotifier.cancel(context)
+        val ctx = context.applicationContext
+        appContext = ctx
+        IncomingCallNotifier.cancel(ctx)
         CallSounds.stopIncomingRingtone()
         isLocalCaller = false
         isIncomingCall = false
@@ -518,14 +526,15 @@ object CallManager {
         latencyMs = 120
 
         FirestoreCallService.updateCallStatus("accepted")
-        startModeSwitchObserver(context)
+        startModeSwitchObserver(ctx)
 
-        AudioMan.start(context, defaultToSpeaker = (currentCallType == "video"))
+        AudioMan.start(ctx, defaultToSpeaker = (currentCallType == "video"))
         WebRtcEngine.startSession(
-            context = context,
+            context = ctx,
             isCaller = false,
             callType = currentCallType,
             onReady = {
+                AudioMan.refreshAndRoute(ctx)
                 FirestoreCallService.startWebRtcSignaling(
                     isCaller = false,
                     onRemoteOffer = { offerSdp ->
@@ -541,12 +550,13 @@ object CallManager {
             }
         )
 
-        CallService.start(context, incomingCallerName)
+        CallService.start(ctx, incomingCallerName)
     }
 
     fun declineIncomingCall(context: Context) {
-        IncomingCallNotifier.cancel(context)
-        CallService.stop(context)
+        val ctx = context.applicationContext
+        IncomingCallNotifier.cancel(ctx)
+        CallService.stop(ctx)
         CallSounds.stopIncomingRingtone()
         isIncomingCall = false
         isVideoMode = false
@@ -558,13 +568,14 @@ object CallManager {
         FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.updateCallStatus("ended")
 
-        AudioMan.stop(context)
+        AudioMan.stop(ctx)
         WebRtcEngine.endSession()
     }
 
     fun endCall(context: Context) {
-        IncomingCallNotifier.cancel(context)
-        CallService.stop(context)
+        val ctx = context.applicationContext
+        IncomingCallNotifier.cancel(ctx)
+        CallService.stop(ctx)
         CallSounds.releaseAll()
 
         if (isPeerConnected && connectedAtTimestamp > 0L) {
@@ -576,7 +587,7 @@ object CallManager {
             FirestoreCallService.logCall(cutTimestamp, activeCallerCode, 0)
         }
 
-        AudioMan.stop(context)
+        AudioMan.stop(ctx)
         WebRtcEngine.endSession()
         FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.stopModeSwitchListener()
@@ -596,10 +607,11 @@ object CallManager {
     }
 
     fun resetAudioAndCallState(context: Context) {
-        IncomingCallNotifier.cancel(context)
-        CallService.stop(context)
+        val ctx = context.applicationContext
+        IncomingCallNotifier.cancel(ctx)
+        CallService.stop(ctx)
         CallSounds.releaseAll()
-        AudioMan.stop(context)
+        AudioMan.stop(ctx)
         WebRtcEngine.endSession()
         FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.stopModeSwitchListener()
@@ -621,10 +633,11 @@ object CallManager {
     }
 
     private fun leaveCallSilently(context: Context) {
-        IncomingCallNotifier.cancel(context)
-        CallService.stop(context)
+        val ctx = context.applicationContext
+        IncomingCallNotifier.cancel(ctx)
+        CallService.stop(ctx)
         CallSounds.releaseAll()
-        AudioMan.stop(context)
+        AudioMan.stop(ctx)
         WebRtcEngine.endSession()
         FirestoreCallService.stopWebRtcSignaling()
         FirestoreCallService.stopModeSwitchListener()
