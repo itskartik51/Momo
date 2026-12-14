@@ -1,6 +1,7 @@
 package com.personal.momo.UI_Screens.Call
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioManager
@@ -150,6 +151,19 @@ object CallManager {
         }
     }
 
+    private fun isAppInForeground(context: Context): Boolean {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            val myPkg = context.packageName
+            am.runningAppProcesses?.any {
+                it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND &&
+                    it.processName == myPkg
+            } == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /**
      * Checks whether the device is currently busy on a normal SIM call (READ_PHONE_STATE)
      * or another VoIP/WhatsApp call (AudioManager mode).
@@ -235,6 +249,7 @@ object CallManager {
                 if (isCallActive) {
                     isCallMinimized = false
                     incomingModeSwitchRequest = targetMode
+                    CallActivity.launch(context)
                 }
             },
             onModeSwitchResponse = { targetMode, status ->
@@ -401,6 +416,11 @@ object CallManager {
         WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = true)
         IncomingCallNotifier.show(ctx, incomingCallerName, callType)
         FirestoreCallService.updateCallStatus("ringing")
+
+        // If user is already inside Momo, open dedicated CallActivity immediately
+        if (isAppInForeground(ctx)) {
+            CallActivity.launch(ctx, action = IncomingCallNotifier.ACTION_INCOMING_CALL)
+        }
     }
 
     fun onFcmIncomingCall(
@@ -611,6 +631,7 @@ object CallManager {
 
         AudioMan.start(ctx, defaultToSpeaker = (callType == "video"))
         CallService.start(ctx, partnerDisplayName)
+        CallActivity.launch(ctx)
         startModeSwitchObserver(ctx)
 
         WebRtcEngine.startSession(
@@ -829,7 +850,7 @@ fun CallScreen(onBack: () -> Unit) {
         PrefProfileManager.init(context)
     }
 
-    BackHandler(enabled = !CallManager.isIncomingCall && (!CallManager.isCallActive || CallManager.isCallMinimized)) {
+    BackHandler {
         onBack()
     }
 
@@ -879,52 +900,23 @@ fun CallScreen(onBack: () -> Unit) {
         }
     }
 
-    when {
-        CallManager.isIncomingCall -> {
-            IncomingCallView(
-                avatarUrl = effectiveAvatarUrl,
-                callerName = CallManager.incomingCallerName,
-                onAccept = {
-                    executeWithCallPermissions(requireCamera = false) {
-                        CallManager.acceptIncomingCall(context)
-                    }
-                },
-                onDecline = {
-                    CallManager.declineIncomingCall(context)
-                }
-            )
+    CallHubView(
+        avatarUrl = effectiveAvatarUrl,
+        partnerName = partnerDisplayName,
+        currentUserId = currentUserId,
+        callLogs = callLogs,
+        longestCall = longestCall,
+        onStartVideoCall = {
+            executeWithCallPermissions(requireCamera = true) {
+                CallManager.startCall(context, callType = "video")
+            }
+        },
+        onStartVoiceCall = {
+            executeWithCallPermissions(requireCamera = false) {
+                CallManager.startCall(context, callType = "audio")
+            }
         }
-        CallManager.isCallActive && !CallManager.isCallMinimized -> {
-            ActiveCallScreen(
-                onEndCall = {
-                    CallManager.endCall(context)
-                },
-                onMinimizeCall = {
-                    CallManager.minimizeCall()
-                    onBack()
-                }
-            )
-        }
-        else -> {
-            CallHubView(
-                avatarUrl = effectiveAvatarUrl,
-                partnerName = partnerDisplayName,
-                currentUserId = currentUserId,
-                callLogs = callLogs,
-                longestCall = longestCall,
-                onStartVideoCall = {
-                    executeWithCallPermissions(requireCamera = true) {
-                        CallManager.startCall(context, callType = "video")
-                    }
-                },
-                onStartVoiceCall = {
-                    executeWithCallPermissions(requireCamera = false) {
-                        CallManager.startCall(context, callType = "audio")
-                    }
-                }
-            )
-        }
-    }
+    )
 }
 
 @Composable
