@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -195,6 +196,8 @@ class MainActivity : FragmentActivity() {
                     var isUnlocked by remember { mutableStateOf(!isLockConfigured) }
                     val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
                     val rootView = LocalView.current
+                    val themeBgColor = MaterialTheme.colorScheme.background
+                    val isLightTheme = themeBgColor.luminance() > 0.5f
 
                     // Keep screen awake while call is ringing or connected
                     LaunchedEffect(CallManager.isIncomingCall, CallManager.isCallActive) {
@@ -205,24 +208,18 @@ class MainActivity : FragmentActivity() {
                         }
                     }
 
-                    // Sync native Android System PiP parameters & edge-to-edge full-screen status bar during Video Call
+                    // Keep System PiP params & status bar color cleanly synced without toggling decorFitsSystemWindows
                     val isVideoCallRunning = CallManager.isCallActive && CallManager.isVideoMode
-                    LaunchedEffect(isVideoCallRunning) {
+                    LaunchedEffect(isVideoCallRunning, isSystemPipMode, themeBgColor) {
                         syncSystemPipParams(isVideoCallRunning)
-                        if (isVideoCallRunning) {
-                            WindowCompat.setDecorFitsSystemWindows(window, false)
-                            @Suppress("DEPRECATION")
-                            window.statusBarColor = android.graphics.Color.TRANSPARENT
-                            WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars = false
+                        @Suppress("DEPRECATION")
+                        window.statusBarColor = if (isVideoCallRunning && !isSystemPipMode) {
+                            android.graphics.Color.parseColor("#121214")
                         } else {
-                            WindowCompat.setDecorFitsSystemWindows(window, true)
+                            themeBgColor.toArgb()
                         }
-                    }
-
-                    DisposableEffect(Unit) {
-                        onDispose {
-                            WindowCompat.setDecorFitsSystemWindows(window, true)
-                        }
+                        WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars =
+                            if (isVideoCallRunning && !isSystemPipMode) false else isLightTheme
                     }
 
                     val requiredPermissions = remember {
