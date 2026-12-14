@@ -7,9 +7,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -19,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,6 +43,7 @@ class CallActivity : ComponentActivity() {
 
     private val isSystemPipModeState = mutableStateOf(false)
     private val pendingIntentState = mutableStateOf<Intent?>(null)
+    private var lastFullScreenSourceRect: Rect? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,10 +127,21 @@ class CallActivity : ComponentActivity() {
                     }
                 }
 
-                // Sync Android System PiP auto-enter strictly with Video Call mode
+                // Sync Android System PiP params & exact full-screen sourceRectHint to suppress app-icon overlay
                 val isVideoCallRunning = CallManager.isCallActive && CallManager.isVideoMode
-                LaunchedEffect(isVideoCallRunning) {
-                    syncSystemPipParams(isVideoCallRunning)
+                DisposableEffect(rootView, isVideoCallRunning) {
+                    val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        if (!isSystemPipModeState.value) {
+                            syncSystemPipParams(isVideoCallRunning)
+                        }
+                    }
+                    rootView.addOnLayoutChangeListener(layoutListener)
+                    if (!isSystemPipModeState.value) {
+                        syncSystemPipParams(isVideoCallRunning)
+                    }
+                    onDispose {
+                        rootView.removeOnLayoutChangeListener(layoutListener)
+                    }
                 }
 
                 // Handle notification / launcher intents cleanly
@@ -237,10 +252,38 @@ class CallActivity : ComponentActivity() {
         pendingIntentState.value = intent
     }
 
+    private fun computePipSourceRect(): Rect? {
+        if (isSystemPipModeState.value) {
+            return lastFullScreenSourceRect
+        }
+        val decor = window?.decorView ?: return lastFullScreenSourceRect
+        val width = decor.width
+        val height = decor.height
+        if (width <= 0 || height <= 0) return lastFullScreenSourceRect
+
+        val targetRatio = 9f / 16f
+        val currentRatio = width.toFloat() / height.toFloat()
+
+        val computed = if (currentRatio < targetRatio) {
+            val targetHeight = (width / targetRatio).toInt().coerceAtMost(height)
+            val top = ((height - targetHeight) / 2).coerceAtLeast(0)
+            Rect(0, top, width, top + targetHeight)
+        } else {
+            val targetWidth = (height * targetRatio).toInt().coerceAtMost(width)
+            val left = ((width - targetWidth) / 2).coerceAtLeast(0)
+            Rect(left, 0, left + targetWidth, height)
+        }
+        lastFullScreenSourceRect = computed
+        return computed
+    }
+
     private fun buildVideoPipParams(autoEnter: Boolean): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(9, 16))
+        computePipSourceRect()?.let { rect ->
+            builder.setSourceRectHint(rect)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setSeamlessResizeEnabled(true)
             builder.setAutoEnterEnabled(autoEnter)
