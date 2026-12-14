@@ -186,6 +186,19 @@ fun ActiveCallScreen(
         return
     }
 
+    val callStatusText = when {
+        !isVideoMode && isHoldActive -> "Call on Hold"
+        CallManager.isConnecting -> CallManager.connectionStage.ifBlank { "Connecting..." }
+        CallManager.isPeerConnected -> {
+            if (isVideoMode && remoteVideoTrack == null) {
+                "Connecting..."
+            } else {
+                formatCallDuration(secondsElapsed)
+            }
+        }
+        else -> CallManager.connectionStage.ifBlank { "Calling..." }
+    }
+
     val latency = CallManager.latencyMs
     val dotColor by animateColorAsState(
         targetValue = when {
@@ -251,6 +264,7 @@ fun ActiveCallScreen(
                 areVideoControlsVisible = areVideoControlsVisible,
                 avatarUrl = avatarUrl,
                 partnerDisplayName = partnerDisplayName,
+                callStatusText = callStatusText,
                 screenWidthPx = screenWidthPx,
                 screenHeightPx = screenHeightPx
             )
@@ -308,12 +322,7 @@ fun ActiveCallScreen(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = when {
-                        isHoldActive -> "Call on Hold"
-                        CallManager.isPeerConnected -> formatCallDuration(secondsElapsed)
-                        CallManager.isConnecting -> CallManager.connectionStage.ifBlank { "Connecting..." }
-                        else -> "Ringing..."
-                    },
+                    text = callStatusText,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (isHoldActive) Color(0xFFFF9800) else Color(0xFF9E9E9E)
@@ -321,7 +330,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 2. Top Bar (Minimize Button + Caller Info in Video Mode + Latency & Audio Pill)
+        // 2. Top Bar (Minimize Button + Caller Info once live video arrives + Latency & Audio Pill)
         AnimatedVisibility(
             visible = !isVideoMode || areVideoControlsVisible,
             enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
@@ -356,8 +365,8 @@ fun ActiveCallScreen(
                     )
                 }
 
-                // In Video Mode, show Partner Name + Live Timer in Top Center
-                if (isVideoMode) {
+                // Show Partner Name + Timer in Top Center only when remote video is active (avoids duplicate text)
+                if (isVideoMode && remoteVideoTrack != null) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = partnerDisplayName,
@@ -366,11 +375,7 @@ fun ActiveCallScreen(
                             color = Color.White
                         )
                         Text(
-                            text = if (CallManager.isPeerConnected) {
-                                formatCallDuration(secondsElapsed)
-                            } else {
-                                "Connecting..."
-                            },
+                            text = callStatusText,
                             fontSize = 12.sp,
                             color = Color(0xFFD0D3D8)
                         )
