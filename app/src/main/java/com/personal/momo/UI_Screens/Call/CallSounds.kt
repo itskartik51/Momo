@@ -1,10 +1,12 @@
 package com.personal.momo.UI_Screens.Call
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
+import android.os.Build
 
 object CallSounds {
     private var toneGenerator: ToneGenerator? = null
@@ -30,9 +32,20 @@ object CallSounds {
     fun startIncomingRingtone(context: Context) {
         try {
             stopIncomingRingtone()
+            val appCtx = context.applicationContext
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            incomingRingtone = RingtoneManager.getRingtone(context.applicationContext, uri)
-            incomingRingtone?.play()
+            val ringtone = RingtoneManager.getRingtone(appCtx, uri)
+            if (ringtone != null) {
+                ringtone.audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ringtone.isLooping = true
+                }
+                ringtone.play()
+                incomingRingtone = ringtone
+            }
         } catch (_: Exception) {}
     }
 
