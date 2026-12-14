@@ -19,8 +19,9 @@ data class CallLogItem(
 
 /**
  * Hybrid Signaling & Logging Architecture:
- * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes,
- *   bidirectional WebRTC SDP/ICE renegotiation, and live Voice <-> Video switch negotiation.
+ * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
+ *   (calling -> ringing -> accepted -> connected -> ended), bidirectional WebRTC SDP/ICE
+ *   renegotiation, and live Voice <-> Video switch negotiation.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
@@ -243,6 +244,7 @@ object FirestoreCallService {
     fun startSignalingListener(
         myUserId: String,
         onIncomingCall: (caller: String, channel: String, timestamp: Long, callType: String) -> Unit,
+        onCallRinging: () -> Unit = {},
         onCallAccepted: () -> Unit,
         onCallConnected: () -> Unit,
         onCallEnded: () -> Unit
@@ -273,6 +275,11 @@ object FirestoreCallService {
                         val isFreshCall = timestamp == 0L || ageMs in -CLOCK_SKEW_TOLERANCE_MS..STALE_CALL_EXPIRY_MS
                         if (receiver.equals(myUserId, ignoreCase = true) && isFreshCall) {
                             onIncomingCall(caller, channel, timestamp, callType)
+                        }
+                    }
+                    "ringing" -> {
+                        if (caller.equals(myUserId, ignoreCase = true)) {
+                            onCallRinging()
                         }
                     }
                     "accepted" -> {
