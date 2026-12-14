@@ -20,8 +20,8 @@ data class CallLogItem(
 /**
  * Hybrid Signaling & Logging Architecture:
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
- *   (calling -> ringing -> accepted -> connected -> ended), bidirectional WebRTC SDP/ICE
- *   renegotiation, and live Voice <-> Video switch negotiation.
+ *   (calling -> ringing -> accepted -> connected / declined / busy / ended), bidirectional
+ *   WebRTC SDP/ICE renegotiation, and live Voice <-> Video switch negotiation.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
@@ -75,7 +75,7 @@ object FirestoreCallService {
 
     fun updateCallStatus(status: String) {
         signalRef.child("status").setValue(status)
-        if (status == "ended") {
+        if (status == "ended" || status == "declined" || status == "busy") {
             clearWebRtcPayload()
         }
     }
@@ -247,6 +247,8 @@ object FirestoreCallService {
         onCallRinging: () -> Unit = {},
         onCallAccepted: () -> Unit,
         onCallConnected: () -> Unit,
+        onCallDeclined: () -> Unit = {},
+        onCallBusy: () -> Unit = {},
         onCallEnded: () -> Unit
     ) {
         stopSignalingListener()
@@ -269,26 +271,41 @@ object FirestoreCallService {
                 lastStatus = status
                 lastTimestamp = timestamp
 
+                val ageMs = System.currentTimeMillis() - timestamp
+                val isFreshCall = timestamp == 0L || ageMs in -CLOCK_SKEW_TOLERANCE_MS..STALE_CALL_EXPIRY_MS
+
                 when (status) {
                     "calling" -> {
-                        val ageMs = System.currentTimeMillis() - timestamp
-                        val isFreshCall = timestamp == 0L || ageMs in -CLOCK_SKEW_TOLERANCE_MS..STALE_CALL_EXPIRY_MS
                         if (receiver.equals(myUserId, ignoreCase = true) && isFreshCall) {
                             onIncomingCall(caller, channel, timestamp, callType)
                         }
                     }
                     "ringing" -> {
-                        if (caller.equals(myUserId, ignoreCase = true)) {
+                        if (caller.equals(myUserId, ignoreCase = true) && isFreshCall) {
                             onCallRinging()
                         }
                     }
                     "accepted" -> {
-                        if (caller.equals(myUserId, ignoreCase = true)) {
+                        if (caller.equals(myUserId, ignoreCase = true) && isFreshCall) {
                             onCallAccepted()
                         }
                     }
                     "connected" -> {
                         onCallConnected()
+                    }
+                    "declined" -> {
+                        if (caller.equals(myUserId, ignoreCase = true) && isFreshCall) {
+                            onCallDeclined()
+                        } else {
+                            onCallEnded()
+                        }
+                    }
+                    "busy" -> {
+                        if (caller.equals(myUserId, ignoreCase = true) && isFreshCall) {
+                            onCallBusy()
+                        } else {
+                            onCallEnded()
+                        }
                     }
                     "ended" -> {
                         onCallEnded()
