@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
+import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
@@ -428,9 +431,21 @@ fun FloatingCallPipOverlay(
     onExpand: () -> Unit,
     onEndCall: () -> Unit
 ) {
-    val avatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+    val context = LocalContext.current
+    val fallbackAvatarUrl by CacheManager.avatarUrlFlow.collectAsState()
+    val partnerChatAvatar by PrefProfileManager.partnerAvatarUrlFlow.collectAsState()
+    val avatarUrl = partnerChatAvatar.ifBlank { fallbackAvatarUrl }
+
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
-    val partnerDisplayName = if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
+    val dynamicPartnerName by PrefNameManager.partnerDisplayNameFlow.collectAsState()
+    val partnerDisplayName = dynamicPartnerName.ifBlank {
+        if (currentUserId.equals("Momo", ignoreCase = true)) "Kanu" else "Momo"
+    }
+
+    LaunchedEffect(Unit) {
+        PrefNameManager.init(context)
+        PrefProfileManager.init(context)
+    }
 
     var secondsElapsed by remember { mutableIntStateOf(0) }
     LaunchedEffect(CallManager.isPeerConnected, CallManager.connectedAtTimestamp) {
