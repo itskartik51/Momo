@@ -125,3 +125,54 @@ exports.sendMomoCallNotification = functions.database
       return null;
     }
   });
+
+exports.sendMomoVibrateNudge = functions.database
+  .ref("/calls/vibrate_nudge")
+  .onWrite(async (change, context) => {
+    const nudgeData = change.after.val();
+    if (!nudgeData || !nudgeData.receiver) return null;
+
+    try {
+      const nudgeTs = Number(nudgeData.timestamp || 0);
+      if (nudgeTs > 0 && Date.now() - nudgeTs > 30000) {
+        console.log("Skipping stale vibrate nudge trigger");
+        return null;
+      }
+
+      const receiverId = String(nudgeData.receiver).trim().toLowerCase();
+      const receiverCode = receiverId === "kanu" ? "1" : receiverId === "momo" ? "2" : "";
+      if (!receiverCode) return null;
+
+      const tokenSnapshot = await admin
+        .database()
+        .ref(`/momo_chat/fcm_tokens/${receiverCode}`)
+        .once("value");
+
+      const fcmToken = tokenSnapshot.val();
+      if (!fcmToken || typeof fcmToken !== "string") {
+        console.log(`No valid FCM token registered for vibrate receiver ${receiverCode}`);
+        return null;
+      }
+
+      const payload = {
+        token: fcmToken,
+        data: {
+          type: "vibrate_nudge",
+          sender: String(nudgeData.sender || ""),
+          receiver: receiverId,
+          timestamp: String(nudgeTs || Date.now())
+        },
+        android: {
+          priority: "high",
+          ttl: 30000
+        }
+      };
+
+      const response = await admin.messaging().send(payload);
+      console.log("FCM stealth vibrate nudge dispatched successfully:", response);
+      return response;
+    } catch (error) {
+      console.error("Error sending FCM vibrate nudge:", error);
+      return null;
+    }
+  });
