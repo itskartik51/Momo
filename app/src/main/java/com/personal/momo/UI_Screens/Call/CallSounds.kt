@@ -7,10 +7,14 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 
 object CallSounds {
     private var toneGenerator: ToneGenerator? = null
     private var incomingRingtone: Ringtone? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var busyReleaseRunnable: Runnable? = null
 
     fun startDialTone() {
         try {
@@ -21,7 +25,25 @@ object CallSounds {
         } catch (_: Exception) {}
     }
 
+    /**
+     * Plays a short native carrier-style busy/declined beep (tu-tu-tu) on the active call route.
+     */
+    fun playBusyTone(durationMs: Int = 1600) {
+        try {
+            stopDialTone()
+            toneGenerator = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
+            toneGenerator?.startTone(ToneGenerator.TONE_SUP_BUSY, durationMs)
+            val releaseRunnable = Runnable {
+                stopDialTone()
+            }
+            busyReleaseRunnable = releaseRunnable
+            mainHandler.postDelayed(releaseRunnable, durationMs + 150L)
+        } catch (_: Exception) {}
+    }
+
     fun stopDialTone() {
+        busyReleaseRunnable?.let { mainHandler.removeCallbacks(it) }
+        busyReleaseRunnable = null
         try {
             toneGenerator?.stopTone()
             toneGenerator?.release()
