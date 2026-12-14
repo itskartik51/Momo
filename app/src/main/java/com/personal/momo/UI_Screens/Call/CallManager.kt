@@ -48,7 +48,8 @@ import java.util.Locale
 /**
  * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, FCM Wake-Up,
  * WhatsApp-style Calling -> Ringing -> Connecting / On another call / Declined handshakes,
- * Native Missed Call notifications, Two-Way Voice <-> Video Switch, and Wi-Fi <-> Mobile Data handover.
+ * Native Missed Call notifications, Two-Way Voice <-> Video Switch, Wi-Fi <-> Mobile Data handover,
+ * and Stealth Heartbeat Vibrate Nudges.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
@@ -78,6 +79,7 @@ object CallManager {
     private var isSignalingListening: Boolean = false
     private var isTerminalNoticeActive: Boolean = false
     private var lastHandledCallTimestamp: Long = 0L
+    private var lastVibrateNudgeSentMs: Long = 0L
     var connectedAtTimestamp: Long = 0L
     private var appContext: Context? = null
 
@@ -88,6 +90,7 @@ object CallManager {
 
     private const val STALE_FCM_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
+    private const val VIBRATE_NUDGE_COOLDOWN_MS = 4_000L
 
     init {
         WebRtcEngine.onLocalSdpCreated = { type, sdp ->
@@ -188,6 +191,27 @@ object CallManager {
         WebRtcEngine.onConnectionFailed = {
             CallSounds.stopDialTone()
         }
+    }
+
+    /**
+     * Dispatches a zero-notification stealth heartbeat vibrate nudge to the partner device
+     * via RTDB -> Firebase Cloud Function -> High-Priority Data-Only FCM.
+     */
+    fun sendVibrateNudge(context: Context): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastVibrateNudgeSentMs < VIBRATE_NUDGE_COOLDOWN_MS) return false
+        lastVibrateNudgeSentMs = now
+
+        val ctx = context.applicationContext
+        val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
+        val targetId = if (myId == "kanu") "momo" else "kanu"
+
+        FirestoreCallService.sendVibrateNudge(
+            sender = myId,
+            receiver = targetId,
+            timestamp = now
+        )
+        return true
     }
 
     private fun cancelPendingRecoveryDispatch() {
@@ -988,6 +1012,9 @@ fun CallScreen(onBack: () -> Unit) {
         currentUserId = currentUserId,
         callLogs = callLogs,
         longestCall = longestCall,
+        onSendVibrateNudge = {
+            CallManager.sendVibrateNudge(context)
+        },
         onStartVideoCall = {
             executeWithCallPermissions(requireCamera = true) {
                 CallManager.startCall(context, callType = "video")
@@ -1011,6 +1038,7 @@ private fun CallHubView(
     currentUserId: String,
     callLogs: List<CallLogItem>,
     longestCall: CallLogItem?,
+    onSendVibrateNudge: () -> Boolean,
     onStartVideoCall: () -> Unit,
     onStartVoiceCall: () -> Unit
 ) {
@@ -1039,6 +1067,7 @@ private fun CallHubView(
         DialerCard(
             avatarUrl = avatarUrl,
             partnerName = partnerName,
+            onSendVibrateNudge = onSendVibrateNudge,
             onStartVideoCall = onStartVideoCall,
             onStartVoiceCall = onStartVoiceCall
         )
