@@ -19,7 +19,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import com.personal.momo.MainActivity
 
 class CallService : Service() {
 
@@ -118,7 +117,7 @@ class CallService : Service() {
         val mutePendingIntent = createServicePendingIntent(ACTION_TOGGLE_MUTE, 401)
         val speakerPendingIntent = createServicePendingIntent(ACTION_TOGGLE_SPEAKER, 402)
 
-        val contentIntent = Intent(this, MainActivity::class.java).apply {
+        val contentIntent = Intent(this, CallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         val contentPendingIntent = PendingIntent.getActivity(
@@ -206,7 +205,7 @@ class CallService : Service() {
                 setShowBadge(true)
                 setSound(null, null)
                 enableVibration(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             }
             notificationManager.createNotificationChannel(channel)
         }
