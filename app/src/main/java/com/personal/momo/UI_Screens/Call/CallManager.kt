@@ -44,7 +44,7 @@ import java.util.Locale
 
 /**
  * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, FCM Wake-Up,
- * and Two-Way Voice <-> Video Switch + Minimized Floating PiP State.
+ * WhatsApp-style Calling -> Ringing -> Connecting handshakes, and Two-Way Voice <-> Video Switch.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
@@ -53,7 +53,7 @@ object CallManager {
     var isPeerConnected by mutableStateOf(false)
     var isVideoMode by mutableStateOf(false)
     var isCallMinimized by mutableStateOf(false)
-    var connectionStage by mutableStateOf("Connecting...")
+    var connectionStage by mutableStateOf("Calling...")
 
     // Two-Way Mode Switch States ("video" / "audio" / null)
     var incomingModeSwitchRequest by mutableStateOf<String?>(null)
@@ -323,6 +323,7 @@ object CallManager {
 
         WebRtcEngine.preWarmAsync(ctx, enableVideoSupport = true)
         IncomingCallNotifier.show(ctx, incomingCallerName)
+        FirestoreCallService.updateCallStatus("ringing")
 
         if (!isSignalingListening) {
             startSignalingListener(ctx)
@@ -362,6 +363,13 @@ object CallManager {
 
                     WebRtcEngine.preWarmAsync(context, enableVideoSupport = true)
                     IncomingCallNotifier.show(context, incomingCallerName)
+                    FirestoreCallService.updateCallStatus("ringing")
+                }
+            },
+            onCallRinging = {
+                if (isCallActive && isLocalCaller && !isConnecting && !isPeerConnected) {
+                    connectionStage = "Ringing..."
+                    CallSounds.startDialTone()
                 }
             },
             onCallAccepted = {
@@ -450,7 +458,7 @@ object CallManager {
         isCallActive = true
         isConnecting = false
         isPeerConnected = false
-        connectionStage = "Ringing..."
+        connectionStage = "Calling..."
         connectedAtTimestamp = 0L
 
         val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
@@ -460,7 +468,6 @@ object CallManager {
         activeCallerCode = if (myId == "kanu") 1 else 2
 
         AudioMan.start(context, defaultToSpeaker = (callType == "video"))
-        CallSounds.startDialTone()
         CallService.start(context, partnerDisplayName)
         startModeSwitchObserver(context)
 
