@@ -343,7 +343,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 2. Top Bar (Minimize Button + Caller Info once live video arrives + Latency & Audio Pill)
+        // 2. Top Bar (Minimize Button + True-Centered Caller Info once live video arrives + Latency & Audio Pill)
         AnimatedVisibility(
             visible = !isVideoMode || areVideoControlsVisible,
             enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
@@ -352,9 +352,7 @@ fun ActiveCallScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 42.dp, start = 16.dp, end = 16.dp)
@@ -362,6 +360,7 @@ fun ActiveCallScreen(
                 // Minimize to System PiP Button
                 Box(
                     modifier = Modifier
+                        .align(Alignment.CenterStart)
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF242529).copy(alpha = 0.88f))
@@ -378,29 +377,37 @@ fun ActiveCallScreen(
                     )
                 }
 
-                // Show Partner Name + Timer in Top Center only when remote video is active (avoids duplicate text)
+                // True Screen-Center Partner Name + Timer once remote video is active
                 if (isVideoMode && remoteVideoTrack != null) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 122.dp)
+                    ) {
                         Text(
                             text = partnerDisplayName,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = callStatusText,
                             fontSize = 12.sp,
-                            color = Color(0xFFD0D3D8)
+                            color = Color(0xFFD0D3D8),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                } else {
-                    Spacer(modifier = Modifier.width(8.dp))
                 }
 
                 // Right Capsules: Audio Route Toggle (in Video Mode) + Latency Pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.align(Alignment.CenterEnd)
                 ) {
                     if (isVideoMode) {
                         val audioIcon = when (AudioMan.currentDevice) {
