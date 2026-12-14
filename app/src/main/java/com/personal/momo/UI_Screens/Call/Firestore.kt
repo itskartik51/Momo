@@ -23,7 +23,8 @@ data class CallLogItem(
  * Hybrid Signaling & Logging Architecture:
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
  *   (calling -> ringing -> accepted -> connected / declined / busy / ended), bidirectional
- *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, and network handover reconnect signals.
+ *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, network handover reconnect signals,
+ *   and stealth heartbeat vibrate nudges.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
@@ -32,6 +33,7 @@ object FirestoreCallService {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val signalRef by lazy { rtdb.getReference("calls/current_call") }
+    private val vibrateNudgeRef by lazy { rtdb.getReference("calls/vibrate_nudge") }
     private var signalListener: ValueEventListener? = null
 
     private var offerListener: ValueEventListener? = null
@@ -52,6 +54,23 @@ object FirestoreCallService {
     private const val STALE_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
     private const val RTDB_REFRESH_DEBOUNCE_MS = 1500L
+
+    fun sendVibrateNudge(
+        sender: String,
+        receiver: String,
+        timestamp: Long = System.currentTimeMillis(),
+        onSuccess: () -> Unit = {},
+        onFailure: (Exception) -> Unit = {}
+    ) {
+        val payload = hashMapOf<String, Any>(
+            "sender" to sender,
+            "receiver" to receiver,
+            "timestamp" to timestamp
+        )
+        vibrateNudgeRef.setValue(payload)
+            .addOnSuccessListener { onSuccess() }
+            .addOnFailureListener { onFailure(it) }
+    }
 
     fun sendCallSignal(
         caller: String,
