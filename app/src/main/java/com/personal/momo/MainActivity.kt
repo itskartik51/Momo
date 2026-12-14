@@ -213,13 +213,13 @@ class MainActivity : FragmentActivity() {
                     LaunchedEffect(isVideoCallRunning, isSystemPipMode, themeBgColor) {
                         syncSystemPipParams(isVideoCallRunning)
                         @Suppress("DEPRECATION")
-                        window.statusBarColor = if (isVideoCallRunning && !isSystemPipMode) {
+                        window.statusBarColor = if (isVideoCallRunning && isSystemPipMode) {
                             android.graphics.Color.parseColor("#121214")
                         } else {
                             themeBgColor.toArgb()
                         }
                         WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars =
-                            if (isVideoCallRunning && !isSystemPipMode) false else isLightTheme
+                            if (isVideoCallRunning && isSystemPipMode) false else isLightTheme
                     }
 
                     val requiredPermissions = remember {
@@ -276,7 +276,7 @@ class MainActivity : FragmentActivity() {
                     }
 
                     // Strict Priority Hierarchy:
-                    // Incoming Call > Full-Screen Active Call > Lock Gatekeeper > Main Screen (+ Voice Call Floating Pill)
+                    // Incoming Call > PiP Window / Full-Screen Active Call > Lock Gatekeeper > Main Screen (Chatting)
                     when {
                         CallManager.isIncomingCall -> {
                             IncomingCallView(
@@ -303,7 +303,7 @@ class MainActivity : FragmentActivity() {
                                 }
                             )
                         }
-                        CallManager.isCallActive && (!CallManager.isCallMinimized || isSystemPipMode) -> {
+                        CallManager.isCallActive && (isSystemPipMode || !CallManager.isCallMinimized) -> {
                             ActiveCallScreen(
                                 isSystemPipMode = isSystemPipMode,
                                 onEndCall = {
@@ -421,6 +421,7 @@ class MainActivity : FragmentActivity() {
         ) {
             try {
                 val params = buildVideoPipParams(autoEnter = true) ?: return false
+                CallManager.minimizeCall()
                 return enterPictureInPictureMode(params)
             } catch (_: Throwable) {}
         }
@@ -439,7 +440,7 @@ class MainActivity : FragmentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isSystemPipModeState.value = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
-            CallManager.expandCall()
+            CallManager.minimizeCall()
         }
     }
 
@@ -461,7 +462,14 @@ class MainActivity : FragmentActivity() {
         if (isCompanionGuestUiState.value) {
             handleSharedSendIntent(intent)
         } else if (isDeviceVerifiedState.value) {
-            CallManager.expandCall()
+            if (!isSystemPipModeState.value) {
+                val shouldExpand = intent.action == IncomingCallNotifier.ACTION_ACCEPT ||
+                    intent.action == IncomingCallNotifier.ACTION_INCOMING_CALL ||
+                    intent.action == IncomingCallNotifier.ACTION_CALL_BACK
+                if (shouldExpand) {
+                    CallManager.expandCall()
+                }
+            }
             configureLockScreenVisibility()
             handleIncomingIntent(intent)
         }
