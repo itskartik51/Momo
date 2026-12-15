@@ -24,7 +24,7 @@ data class CallLogItem(
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
  *   (calling -> ringing -> accepted -> connected / declined / busy / ended), bidirectional
  *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, network handover reconnect signals,
- *   and stealth heartbeat vibrate nudges.
+ *   and live stealth heartbeat vibrate nudges.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
@@ -42,6 +42,7 @@ object FirestoreCallService {
     private var remoteCandidatesNodeName: String? = null
     private var modeSwitchListener: ValueEventListener? = null
     private var reconnectListener: ValueEventListener? = null
+    private var vibrateNudgeListener: ValueEventListener? = null
 
     private var lastSentOfferSdp: String = ""
     private var lastSentAnswerSdp: String = ""
@@ -70,6 +71,50 @@ object FirestoreCallService {
         vibrateNudgeRef.setValue(payload)
             .addOnSuccessListener { onSuccess() }
             .addOnFailureListener { onFailure(it) }
+    }
+
+    fun startVibrateNudgeListener(
+        myUserId: String,
+        onVibrateNudgeReceived: (receiver: String, timestamp: Long) -> Unit
+    ) {
+        stopVibrateNudgeListener()
+        var isInitialSnapshot = true
+        var lastHandledTimestamp = 0L
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val wasInitial = isInitialSnapshot
+                isInitialSnapshot = false
+                if (!snapshot.exists()) return
+
+                val sender = snapshot.child("sender").getValue(String::class.java) ?: ""
+                val receiver = snapshot.child("receiver").getValue(String::class.java) ?: ""
+                val ts = snapshot.child("timestamp").getValue(Long::class.java) ?: 0L
+
+                if (ts <= 0L || ts <= lastHandledTimestamp) return
+                if (sender.equals(myUserId, ignoreCase = true)) return
+                if (receiver.isNotBlank() && !receiver.equals(myUserId, ignoreCase = true)) return
+
+                // Ignore stale nudge already present in RTDB when the app first attaches
+                if (wasInitial && (System.currentTimeMillis() - ts) > 5_000L) {
+                    lastHandledTimestamp = ts
+                    return
+                }
+
+                lastHandledTimestamp = ts
+                onVibrateNudgeReceived(receiver, ts)
+            }
+
+            override fun onCancelled(error: DatabaseError) {}
+        }
+
+        vibrateNudgeListener = listener
+        vibrateNudgeRef.addValueEventListener(listener)
+    }
+
+    fun stopVibrateNudgeListener() {
+        vibrateNudgeListener?.let { vibrateNudgeRef.removeEventListener(it) }
+        vibrateNudgeListener = null
     }
 
     fun sendCallSignal(
@@ -417,6 +462,7 @@ object FirestoreCallService {
         stopWebRtcSignaling()
         stopModeSwitchListener()
         stopReconnectListener()
+        stopVibrateNudgeListener()
         signalListener?.let {
             signalRef.removeEventListener(it)
             signalListener = null
@@ -450,7 +496,6 @@ object FirestoreCallService {
                     )
                 }
 
-                // Add/update the new call entry
                 regularEntries[newKey] = CallLogItem(
                     id = newKey,
                     timestamp = timestamp,
@@ -458,7 +503,6 @@ object FirestoreCallService {
                     durationSeconds = durationSeconds
                 )
 
-                // Determine all-time longest call across stored longest_call, existing logs, and new call
                 val storedLongest = parseLongestCall(rawData[LONGEST_CALL_KEY])
                 val maxExistingRegular = regularEntries.values
                     .filter { it.durationSeconds > 0 }
@@ -477,7 +521,6 @@ object FirestoreCallService {
                     )
                 }
 
-                // Keep only the latest 100 call entries
                 val trimmedTop100 = regularEntries.values
                     .sortedByDescending { it.timestamp }
                     .take(MAX_CALL_LOGS)
@@ -494,11 +537,9 @@ object FirestoreCallService {
                     )
                 }
 
-                // Full document set prunes any 101st+ oldest call keys from Firestore
                 docRef.set(finalDocMap)
             }
             .addOnFailureListener {
-                // Offline fallback so call log still caches locally
                 val fallbackData = hashMapOf<String, Any>(
                     newKey to listOf(callerCode, durationSeconds)
                 )
@@ -547,7 +588,6 @@ object FirestoreCallService {
                 .filter { it.durationSeconds > 0 }
                 .maxByOrNull { it.durationSeconds }
 
-            // Auto-prune if database has more than 100 entries (e.g. after offline sync)
             if (allParsedLogs.size > MAX_CALL_LOGS) {
                 val overflowItems = allParsedLogs.drop(MAX_CALL_LOGS)
                 val cleanupUpdates = hashMapOf<String, Any>()
