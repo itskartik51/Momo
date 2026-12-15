@@ -3,6 +3,7 @@ package com.personal.momo.FCM
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.personal.momo.UI_Screens.Call.CallManager
+import com.personal.momo.UI_Screens.Call.ShoutManager
 import com.personal.momo.UI_Screens.Chat.ChatEngine
 import com.personal.momo.UI_Screens.Chat.ChatMessage
 import com.personal.momo.UI_Screens.Chat.ChatRepository
@@ -28,7 +29,7 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         if (data.isEmpty()) return
 
-        // 1. High-Priority Call & Stealth Heartbeat Vibrate Routing
+        // 1. High-Priority Call & Stealth Heartbeat Shout Routing
         when (data["type"]) {
             "incoming_call" -> {
                 val caller = data["caller"] ?: return
@@ -56,7 +57,7 @@ class MomoFirebaseMessagingService : FirebaseMessagingService() {
             "vibrate_nudge" -> {
                 val receiver = data["receiver"] ?: ""
                 val timestamp = data["timestamp"]?.toLongOrNull() ?: 0L
-                CallManager.onIncomingVibrateNudge(
+                ShoutManager.onIncomingShout(
                     context = applicationContext,
                     receiver = receiver,
                     timestamp = timestamp
