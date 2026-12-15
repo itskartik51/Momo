@@ -20,6 +20,7 @@ import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import com.personal.momo.UI_Screens.Chat.ChatEngine
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
@@ -27,7 +28,7 @@ import kotlin.math.sin
  * Standalone Stealth Heartbeat Shout Manager:
  * - Backward-compatible with existing RTDB path ('calls/vibrate_nudge') and FCM type ('vibrate_nudge').
  * - Dual-path delivery: live RTDB listener (~0.2s when app is open) + High-Priority FCM (when app is killed/locked).
- * - Synchronized 1.16s heartbeat waveform ("lub-dub ... lub-dub") for both vibrator motor and speaker audio
+ * - Speaker-tuned 1.16s heartbeat waveform ("lub-dub ... lub-dub") for both vibrator motor and speaker audio
  *   with automatic Ringtone -> Media stream fallback in Silent/Vibrate mode.
  */
 object ShoutManager {
@@ -68,6 +69,15 @@ object ShoutManager {
         )
         shoutRef.setValue(payload)
         return true
+    }
+
+    /**
+     * Triggers the exact heartbeat audio + motor vibration locally on this device
+     * without sending anything to Firebase (used by 500ms hold self-test).
+     */
+    fun testLocalShout(context: Context) {
+        val ctx = context.applicationContext
+        executeHeartbeatEffects(ctx)
     }
 
     /**
@@ -128,7 +138,6 @@ object ShoutManager {
      * MomoFirebaseMessagingService ('vibrate_nudge' data push).
      */
     @Synchronized
-    @SuppressLint("InvalidWakeLockTag")
     fun onIncomingShout(
         context: Context,
         receiver: String,
@@ -154,6 +163,11 @@ object ShoutManager {
         }
         lastShoutExecutedMs = now
 
+        executeHeartbeatEffects(ctx)
+    }
+
+    @SuppressLint("InvalidWakeLockTag")
+    private fun executeHeartbeatEffects(ctx: Context) {
         // Brief CPU-only wake lock (never wakes screen) so full 1.16s vibration & sound finish while locked
         try {
             val powerManager = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -164,7 +178,7 @@ object ShoutManager {
             wakeLock?.acquire(2_200L)
         } catch (_: Throwable) {}
 
-        // 1. Play synchronized 1.16s heartbeat audio ("lub-dub ... lub-dub")
+        // 1. Play synchronized 1.16s speaker-tuned heartbeat audio ("lub-dub ... lub-dub")
         playHeartbeatAudio(ctx)
 
         // 2. Trigger synchronized 1.16s motor vibration waveform
@@ -222,9 +236,9 @@ object ShoutManager {
     }
 
     /**
-     * Synthesizes and plays a warm 1.16s heartbeat ("lub-dub ... lub-dub") in exact sync
-     * with the motor vibration pattern. Uses Call Ringtone volume in Normal mode, and
-     * automatically falls back to Media volume when the phone is on Silent/Vibrate mode.
+     * Synthesizes and plays a loud, warm 1.16s heartbeat ("lub-dub ... lub-dub") tuned for small
+     * mobile speakers (112–384 Hz warm harmonics + soft limiter). Uses Call Ringtone volume in
+     * Normal mode and automatically falls back to Media volume when on Silent/Vibrate mode.
      */
     private fun playHeartbeatAudio(context: Context) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -237,7 +251,7 @@ object ShoutManager {
             if (mediaVolume <= 0) return
         }
 
-        val gain = if (useMediaFallback) 0.58f else 0.82f
+        val gain = if (useMediaFallback) 0.92f else 0.98f
 
         Thread {
             try {
@@ -309,6 +323,10 @@ object ShoutManager {
         heartbeatTrack = null
     }
 
+    private fun softLimit(x: Double): Double {
+        return x / (1.0 + 0.30 * abs(x))
+    }
+
     private fun generateHeartbeatPcm(sampleRate: Int, gain: Float): ShortArray {
         val totalDurationMs = 1200
         val totalSamples = (sampleRate * totalDurationMs) / 1000
@@ -332,21 +350,22 @@ object ShoutManager {
                 if (idx >= totalSamples) break
 
                 val t = i.toDouble() / lengthSamples.toDouble()
-                val attack = if (t < 0.14) t / 0.14 else 1.0
-                val decay = (1.0 - t) * exp(-1.5 * t)
-                val envelope = attack * decay * 1.35
+                val attack = if (t < 0.08) t / 0.08 else 1.0
+                val sustainDecay = (1.0 - t * 0.72) * exp(-0.85 * t)
+                val envelope = attack * sustainDecay
 
                 val freq = startFreq + (endFreq - startFreq) * t
                 phase1 += (2.0 * PI * freq) / sampleRate
                 phase2 += (2.0 * PI * (freq * 2.0)) / sampleRate
-                phase3 += (2.0 * PI * (freq * 3.1)) / sampleRate
+                phase3 += (2.0 * PI * (freq * 3.0)) / sampleRate
 
-                val fundamental = sin(phase1) * 0.62
-                val warmHarmonic = sin(phase2) * 0.30
-                val chestPunch = sin(phase3) * 0.14 * exp(-6.0 * t)
+                // Layered harmonics tuned for small mobile speakers (112-384 Hz)
+                val fundamental = sin(phase1) * 0.52
+                val warmBody = sin(phase2) * 0.68
+                val chestPunch = sin(phase3) * 0.38 * exp(-3.6 * t)
 
-                val sampleVal = (fundamental + warmHarmonic + chestPunch) *
-                    envelope * weight * gain * Short.MAX_VALUE
+                val shapedWave = softLimit((fundamental + warmBody + chestPunch) * envelope * weight * 1.45)
+                val sampleVal = shapedWave * gain * Short.MAX_VALUE
 
                 val combined = buffer[idx].toInt() + sampleVal.toInt()
                 buffer[idx] = combined.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
@@ -354,10 +373,10 @@ object ShoutManager {
         }
 
         // Exact sync with motor timings: 110ms -> 90ms gap -> 150ms -> 450ms pause -> 110ms -> 90ms gap -> 160ms
-        addPulse(startMs = 0, durationMs = 110, startFreq = 72.0, endFreq = 48.0, weight = 0.88)
-        addPulse(startMs = 200, durationMs = 150, startFreq = 84.0, endFreq = 52.0, weight = 1.00)
-        addPulse(startMs = 800, durationMs = 110, startFreq = 72.0, endFreq = 48.0, weight = 0.88)
-        addPulse(startMs = 1000, durationMs = 160, startFreq = 84.0, endFreq = 52.0, weight = 1.00)
+        addPulse(startMs = 0, durationMs = 110, startFreq = 112.0, endFreq = 68.0, weight = 0.92)
+        addPulse(startMs = 200, durationMs = 150, startFreq = 128.0, endFreq = 74.0, weight = 1.00)
+        addPulse(startMs = 800, durationMs = 110, startFreq = 112.0, endFreq = 68.0, weight = 0.92)
+        addPulse(startMs = 1000, durationMs = 160, startFreq = 128.0, endFreq = 74.0, weight = 1.00)
 
         return buffer
     }
