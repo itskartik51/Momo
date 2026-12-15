@@ -19,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -29,12 +30,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.personal.momo.UI_Screens.Chat.ChatMessage
+import com.personal.momo.UI_Screens.Chat.ChatRepository
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 import java.text.NumberFormat
@@ -76,13 +80,23 @@ private val ChatStatsIcon: ImageVector by lazy {
 
 @Composable
 fun PrefCountDialog(
-    messages: List<ChatMessage>,
+    messages: List<ChatMessage> = emptyList(),
     mySenderCode: Int,
     onDismiss: () -> Unit
 ) {
-    val totalMessages = messages.size
-    val kanuCount = remember(messages) { messages.count { it.senderId == 1 } }
-    val momoCount = remember(messages) { messages.count { it.senderId == 2 } }
+    val context = LocalContext.current
+    val stats by ChatRepository.messageStatsFlow.collectAsState()
+
+    LaunchedEffect(Unit) {
+        if (!CompanionSessionStore.isGuestMode) {
+            ChatRepository.init(context)
+        }
+    }
+
+    val useFullStats = !CompanionSessionStore.isGuestMode && (stats.totalCount > 0 || messages.isEmpty())
+    val totalMessages = if (useFullStats) stats.totalCount else messages.size
+    val kanuCount = if (useFullStats) stats.kanuCount else remember(messages) { messages.count { it.senderId == 1 } }
+    val momoCount = if (useFullStats) stats.momoCount else remember(messages) { messages.count { it.senderId == 2 } }
 
     val myName = if (mySenderCode == 2) "Momo" else "Kanu"
     val dynamicPartnerName by PrefNameManager.partnerDisplayNameFlow.collectAsState()
