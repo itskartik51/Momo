@@ -1,6 +1,7 @@
 package com.personal.momo.UI_Screens.Call
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -118,7 +119,7 @@ fun DialerCard(
     val coroutineScope = rememberCoroutineScope()
     var isNudgeCoolingDown by remember { mutableStateOf(false) }
     var isShoutPressed by remember { mutableStateOf(false) }
-    val shakeRotation = remember { Animatable(0f) }
+    val pulseScale = remember { Animatable(1f) }
 
     val shoutButtonScale by animateFloatAsState(
         targetValue = if (isShoutPressed) 0.94f else 1f,
@@ -128,6 +129,20 @@ fun DialerCard(
         ),
         label = "ShoutButtonScale"
     )
+
+    suspend fun playHeartbeatPulse() {
+        // First double-knock: lub (110ms) -> 90ms gap -> dub (150ms)
+        pulseScale.animateTo(1.22f, tween(90, easing = FastOutSlowInEasing))
+        pulseScale.animateTo(0.96f, tween(110, easing = FastOutSlowInEasing))
+        pulseScale.animateTo(1.28f, tween(110, easing = FastOutSlowInEasing))
+        pulseScale.animateTo(1.0f, tween(140, easing = FastOutSlowInEasing))
+        delay(350L)
+        // Second double-knock: lub (110ms) -> 90ms gap -> dub (160ms)
+        pulseScale.animateTo(1.22f, tween(90, easing = FastOutSlowInEasing))
+        pulseScale.animateTo(0.96f, tween(110, easing = FastOutSlowInEasing))
+        pulseScale.animateTo(1.28f, tween(110, easing = FastOutSlowInEasing))
+        pulseScale.animateTo(1.0f, tween(140, easing = FastOutSlowInEasing))
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -225,11 +240,7 @@ fun DialerCard(
                                     holdTriggered = true
                                     isShoutPressed = false
                                     ShoutManager.testLocalShout(context)
-                                    repeat(3) {
-                                        shakeRotation.animateTo(-12f, tween(55))
-                                        shakeRotation.animateTo(12f, tween(55))
-                                    }
-                                    shakeRotation.animateTo(0f, tween(55))
+                                    playHeartbeatPulse()
                                 }
 
                                 val up = waitForUpOrCancellation()
@@ -242,12 +253,8 @@ fun DialerCard(
                                         isNudgeCoolingDown = true
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         coroutineScope.launch {
-                                            repeat(3) {
-                                                shakeRotation.animateTo(-12f, tween(55))
-                                                shakeRotation.animateTo(12f, tween(55))
-                                            }
-                                            shakeRotation.animateTo(0f, tween(55))
-                                            delay(3600L)
+                                            playHeartbeatPulse()
+                                            delay(2750L)
                                             isNudgeCoolingDown = false
                                         }
                                     }
@@ -267,7 +274,8 @@ fun DialerCard(
                         modifier = Modifier
                             .size(22.dp)
                             .graphicsLayer {
-                                rotationZ = shakeRotation.value
+                                scaleX = pulseScale.value
+                                scaleY = pulseScale.value
                             }
                     )
                 }
