@@ -138,6 +138,26 @@ private val PlusIcon: ImageVector by lazy {
     ).build()
 }
 
+private val InboxDoubleTickIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "InboxDoubleTick",
+        defaultWidth = 21.5.dp,
+        defaultHeight = 16.5.dp,
+        viewportWidth = 31.6f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M15.52 15.09L16.6 16.17 27.19 5.59 28.6 7 16.6 19 14.1 16.5z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
 @Composable
 fun InboxScreen(
     onChatClick: () -> Unit = {}
@@ -302,9 +322,9 @@ fun InboxScreen(
         if (lastMsg == null) {
             "Tap to start chatting"
         } else if (lastMsg.mediaType == 1) {
-            if (lastMsg.text.isNotBlank()) "📷 ${lastMsg.text}" else "📷 Photo"
+            if (lastMsg.text.isNotBlank()) "胴 ${lastMsg.text}" else "胴 Photo"
         } else if (lastMsg.mediaType == 2) {
-            if (lastMsg.text.isNotBlank()) "🎥 ${lastMsg.text}" else "🎥 Video"
+            if (lastMsg.text.isNotBlank()) "磁 ${lastMsg.text}" else "磁 Video"
         } else if (lastMsg.mediaType == 3) {
             "Sticker"
         } else {
@@ -876,47 +896,20 @@ private fun MessageStatusTicks(status: Int) {
             )
         }
         2 -> {
-            Box(
-                modifier = Modifier.width(21.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "Delivered",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
-                    modifier = Modifier.size(16.5.dp)
-                )
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
-                    modifier = Modifier
-                        .padding(start = 5.5.dp)
-                        .size(16.5.dp)
-                )
-            }
+            Icon(
+                imageVector = InboxDoubleTickIcon,
+                contentDescription = "Delivered",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.70f),
+                modifier = Modifier.size(width = 21.5.dp, height = 16.5.dp)
+            )
         }
         3 -> {
-            val readTickColor = AquaMintColor
-            Box(
-                modifier = Modifier.width(21.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "Read",
-                    tint = readTickColor,
-                    modifier = Modifier.size(16.5.dp)
-                )
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = null,
-                    tint = readTickColor,
-                    modifier = Modifier
-                        .padding(start = 5.5.dp)
-                        .size(16.5.dp)
-                )
-            }
+            Icon(
+                imageVector = InboxDoubleTickIcon,
+                contentDescription = "Read",
+                tint = AquaMintColor,
+                modifier = Modifier.size(width = 21.5.dp, height = 16.5.dp)
+            )
         }
     }
 }
