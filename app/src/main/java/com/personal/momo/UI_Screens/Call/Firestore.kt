@@ -23,8 +23,7 @@ data class CallLogItem(
  * Hybrid Signaling & Logging Architecture:
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
  *   (calling -> ringing -> accepted -> connected / declined / busy / ended), bidirectional
- *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, network handover reconnect signals,
- *   and live stealth heartbeat vibrate nudges.
+ *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, and network handover reconnect signals.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
@@ -33,7 +32,6 @@ object FirestoreCallService {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val signalRef by lazy { rtdb.getReference("calls/current_call") }
-    private val vibrateNudgeRef by lazy { rtdb.getReference("calls/vibrate_nudge") }
     private var signalListener: ValueEventListener? = null
 
     private var offerListener: ValueEventListener? = null
@@ -42,7 +40,6 @@ object FirestoreCallService {
     private var remoteCandidatesNodeName: String? = null
     private var modeSwitchListener: ValueEventListener? = null
     private var reconnectListener: ValueEventListener? = null
-    private var vibrateNudgeListener: ValueEventListener? = null
 
     private var lastSentOfferSdp: String = ""
     private var lastSentAnswerSdp: String = ""
@@ -55,67 +52,6 @@ object FirestoreCallService {
     private const val STALE_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
     private const val RTDB_REFRESH_DEBOUNCE_MS = 1500L
-
-    fun sendVibrateNudge(
-        sender: String,
-        receiver: String,
-        timestamp: Long = System.currentTimeMillis(),
-        onSuccess: () -> Unit = {},
-        onFailure: (Exception) -> Unit = {}
-    ) {
-        val payload = hashMapOf<String, Any>(
-            "sender" to sender,
-            "receiver" to receiver,
-            "timestamp" to timestamp
-        )
-        vibrateNudgeRef.setValue(payload)
-            .addOnSuccessListener { onSuccess() }
-            .addOnFailureListener { onFailure(it) }
-    }
-
-    fun startVibrateNudgeListener(
-        myUserId: String,
-        onVibrateNudgeReceived: (receiver: String, timestamp: Long) -> Unit
-    ) {
-        stopVibrateNudgeListener()
-        var isInitialSnapshot = true
-        var lastHandledTimestamp = 0L
-
-        val listener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val wasInitial = isInitialSnapshot
-                isInitialSnapshot = false
-                if (!snapshot.exists()) return
-
-                val sender = snapshot.child("sender").getValue(String::class.java) ?: ""
-                val receiver = snapshot.child("receiver").getValue(String::class.java) ?: ""
-                val ts = snapshot.child("timestamp").getValue(Long::class.java) ?: 0L
-
-                if (ts <= 0L || ts <= lastHandledTimestamp) return
-                if (sender.equals(myUserId, ignoreCase = true)) return
-                if (receiver.isNotBlank() && !receiver.equals(myUserId, ignoreCase = true)) return
-
-                // Ignore stale nudge already present in RTDB when the app first attaches
-                if (wasInitial && (System.currentTimeMillis() - ts) > 5_000L) {
-                    lastHandledTimestamp = ts
-                    return
-                }
-
-                lastHandledTimestamp = ts
-                onVibrateNudgeReceived(receiver, ts)
-            }
-
-            override fun onCancelled(error: DatabaseError) {}
-        }
-
-        vibrateNudgeListener = listener
-        vibrateNudgeRef.addValueEventListener(listener)
-    }
-
-    fun stopVibrateNudgeListener() {
-        vibrateNudgeListener?.let { vibrateNudgeRef.removeEventListener(it) }
-        vibrateNudgeListener = null
-    }
 
     fun sendCallSignal(
         caller: String,
@@ -462,7 +398,6 @@ object FirestoreCallService {
         stopWebRtcSignaling()
         stopModeSwitchListener()
         stopReconnectListener()
-        stopVibrateNudgeListener()
         signalListener?.let {
             signalRef.removeEventListener(it)
             signalListener = null
