@@ -204,11 +204,7 @@ private val InputPlayIcon: ImageVector by lazy {
 @Composable
 private fun rememberAdaptiveInputColors(): Pair<Color, Color> {
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val containerColor = if (isDarkTheme) {
-        Color(0xFF1F222B)
-    } else {
-        Color(0xFFF0F2F5)
-    }
+    val containerColor = MaterialTheme.colorScheme.surface
     val borderColor = if (isDarkTheme) {
         Color(0xFF2B2F3C)
     } else {
