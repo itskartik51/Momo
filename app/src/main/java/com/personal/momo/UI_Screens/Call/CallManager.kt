@@ -1,12 +1,20 @@
 package com.personal.momo.UI_Screens.Call
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.telephony.TelephonyManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.personal.momo.Cache.CacheManager
+import com.personal.momo.UI_Screens.Chat.ChatEngine
 import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
 import org.webrtc.PeerConnection
@@ -49,7 +58,7 @@ import java.util.Locale
  * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, FCM Wake-Up,
  * WhatsApp-style Calling -> Ringing -> Connecting / On another call / Declined handshakes,
  * Native Missed Call notifications, Two-Way Voice <-> Video Switch, Wi-Fi <-> Mobile Data handover,
- * and Stealth Heartbeat Vibrate Nudges.
+ * and Dual-Path (RTDB + FCM) Stealth Heartbeat Vibrate Nudges.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
@@ -80,6 +89,8 @@ object CallManager {
     private var isTerminalNoticeActive: Boolean = false
     private var lastHandledCallTimestamp: Long = 0L
     private var lastVibrateNudgeSentMs: Long = 0L
+    private var lastHandledVibrateTimestamp: Long = 0L
+    private var lastVibrateExecutedMs: Long = 0L
     var connectedAtTimestamp: Long = 0L
     private var appContext: Context? = null
 
@@ -91,6 +102,7 @@ object CallManager {
     private const val STALE_FCM_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
     private const val VIBRATE_NUDGE_COOLDOWN_MS = 4_000L
+    private const val VIBRATE_DEDUP_WINDOW_MS = 2_000L
 
     init {
         WebRtcEngine.onLocalSdpCreated = { type, sdp ->
@@ -194,8 +206,8 @@ object CallManager {
     }
 
     /**
-     * Dispatches a zero-notification stealth heartbeat vibrate nudge to the partner device
-     * via RTDB -> Firebase Cloud Function -> High-Priority Data-Only FCM.
+     * Dispatches a stealth heartbeat vibrate nudge via RTDB (instant when partner app is open)
+     * and Firebase Cloud Function -> High-Priority Data-Only FCM (when app is killed/locked).
      */
     fun sendVibrateNudge(context: Context): Boolean {
         val now = System.currentTimeMillis()
@@ -203,8 +215,9 @@ object CallManager {
         lastVibrateNudgeSentMs = now
 
         val ctx = context.applicationContext
-        val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
-        val targetId = if (myId == "kanu") "momo" else "kanu"
+        val myCode = ChatEngine.getMySenderCode(ctx)
+        val myId = if (myCode == 2) "momo" else "kanu"
+        val targetId = if (myCode == 2) "kanu" else "momo"
 
         FirestoreCallService.sendVibrateNudge(
             sender = myId,
@@ -212,6 +225,97 @@ object CallManager {
             timestamp = now
         )
         return true
+    }
+
+    /**
+     * Unified, deduplicated stealth heartbeat vibrator called by both the live RTDB listener
+     * (when app is open) and MomoFirebaseMessagingService (when app is closed/killed).
+     * Uses standard ON/OFF waveform + USAGE_NOTIFICATION for reliable Samsung One UI & A12 motor playback.
+     */
+    @Synchronized
+    @SuppressLint("InvalidWakeLockTag")
+    fun onIncomingVibrateNudge(
+        context: Context,
+        receiver: String,
+        timestamp: Long
+    ) {
+        if (isCallActive || isIncomingCall) return
+
+        val ctx = context.applicationContext
+        val myCode = ChatEngine.getMySenderCode(ctx)
+        val expectedId = if (myCode == 2) "momo" else "kanu"
+        if (receiver.isNotBlank() && !receiver.equals(expectedId, ignoreCase = true)) return
+
+        val now = System.currentTimeMillis()
+        if (timestamp > 0L) {
+            val ageMs = now - timestamp
+            if (ageMs !in -CLOCK_SKEW_TOLERANCE_MS..45_000L) return
+            if (timestamp <= lastHandledVibrateTimestamp) return
+        }
+        if (now - lastVibrateExecutedMs < VIBRATE_DEDUP_WINDOW_MS) return
+
+        if (timestamp > 0L) {
+            lastHandledVibrateTimestamp = timestamp
+        }
+        lastVibrateExecutedMs = now
+
+        // Brief CPU-only wake lock (never wakes screen) so full 1.16s pattern finishes while locked
+        try {
+            val powerManager = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val wakeLock = powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "momo:stealth_vibrate_wake"
+            )
+            wakeLock?.acquire(2_200L)
+        } catch (_: Throwable) {}
+
+        val vibrator: Vibrator = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+        } catch (_: Throwable) {
+            return
+        }
+
+        if (!vibrator.hasVibrator()) return
+
+        // Standard ON/OFF heartbeat double-knock (no custom amplitudes for universal Samsung A12 compatibility)
+        val timings = longArrayOf(0L, 110L, 90L, 150L, 450L, 110L, 90L, 160L)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val effect = VibrationEffect.createWaveform(timings, -1)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val vibrationAttributes = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_NOTIFICATION)
+                        .build()
+                    vibrator.vibrate(effect, vibrationAttributes)
+                } else {
+                    val audioAttributes = AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(effect, audioAttributes)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+        } catch (_: Throwable) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(timings, -1)
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun cancelPendingRecoveryDispatch() {
@@ -482,7 +586,6 @@ object CallManager {
         val callerDisplay = PrefNameManager.getPartnerDisplayName(ctx).ifBlank { fallbackCallerDisplay }
         val callerCode = if (caller.equals("kanu", ignoreCase = true)) 1 else 2
 
-        // If user is already on a SIM call or another VoIP/WhatsApp call, do not interrupt them
         if (isDeviceBusyOnAnotherCall(ctx)) {
             if (timestamp > 0L) lastHandledCallTimestamp = timestamp
             FirestoreCallService.updateCallStatus("busy")
@@ -509,7 +612,6 @@ object CallManager {
         IncomingCallNotifier.show(ctx, incomingCallerName, callType)
         FirestoreCallService.updateCallStatus("ringing")
 
-        // If user is already inside Momo, open dedicated CallActivity immediately
         if (isAppInForeground(ctx)) {
             CallActivity.launch(ctx, action = IncomingCallNotifier.ACTION_INCOMING_CALL)
         }
@@ -571,6 +673,8 @@ object CallManager {
         appContext = ctx
         isSignalingListening = true
         val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
+        val myCode = ChatEngine.getMySenderCode(ctx)
+        val expectedNudgeId = if (myCode == 2) "momo" else "kanu"
 
         FirestoreCallService.startSignalingListener(
             myUserId = myId,
@@ -673,6 +777,18 @@ object CallManager {
                     leaveCallSilently(ctx)
                 }
                 isIncomingCall = false
+            }
+        )
+
+        // Live RTDB listener for instant (~0.2s) stealth vibrate delivery while app is open
+        FirestoreCallService.startVibrateNudgeListener(
+            myUserId = expectedNudgeId,
+            onVibrateNudgeReceived = { receiver, timestamp ->
+                onIncomingVibrateNudge(
+                    context = ctx,
+                    receiver = receiver,
+                    timestamp = timestamp
+                )
             }
         )
     }
