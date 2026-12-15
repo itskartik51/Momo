@@ -1,9 +1,19 @@
 package com.personal.momo.UI_Screens.Chat
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,28 +21,73 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
+import kotlinx.coroutines.delay
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+private val DatePillBackgroundColor = Color(0xFF1B1C24).copy(alpha = 0.90f)
+
+private val ScrollToBottomDoubleChevronIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ScrollToBottomDoubleChevron",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M7.41 6.59L12 11.17l4.59-4.58L18 8l-6 6-6-6 1.41-1.41zM7.41 12.59L12 17.17l4.59-4.58L18 14l-6 6-6-6 1.41-1.41z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
 
 object ChatTool {
 
@@ -59,6 +114,357 @@ object ChatTool {
             "Message copied"
         }
         Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+    }
+
+    fun canEditSelection(selectedMessages: List<ChatMessage>, myCode: Int): Boolean {
+        return selectedMessages.size == 1 &&
+            selectedMessages.first().senderId == myCode &&
+            selectedMessages.first().mediaType == 0
+    }
+
+    fun canUnsendSelection(selectedMessages: List<ChatMessage>, myCode: Int): Boolean {
+        return selectedMessages.isNotEmpty() && selectedMessages.all { it.senderId == myCode }
+    }
+
+    fun hasCallPermissions(context: Context, isVideo: Boolean): Boolean {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCamera = !isVideo || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        return hasAudio && hasCamera
+    }
+
+    fun requiredCallPermissions(context: Context, isVideo: Boolean): Array<String> {
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCamera = !isVideo || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        return buildList {
+            if (!hasAudio) add(Manifest.permission.RECORD_AUDIO)
+            if (isVideo && !hasCamera) add(Manifest.permission.CAMERA)
+        }.toTypedArray()
+    }
+
+    fun createCameraCaptureUri(context: Context): Uri {
+        val cacheFolder = File(context.cacheDir, "camera_captures").apply {
+            if (!exists()) mkdirs()
+        }
+        val photoFile = File(cacheFolder, "CAM_${System.currentTimeMillis()}.jpg")
+        return FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.provider",
+            photoFile
+        )
+    }
+
+    fun insertEmojiAtSelection(currentValue: TextFieldValue, emojiStr: String): TextFieldValue {
+        val currentText = currentValue.text
+        val selection = currentValue.selection
+        val start = selection.min
+        val end = selection.max
+        val newText = currentText.replaceRange(start, end, emojiStr)
+        val newCursor = start + emojiStr.length
+        return TextFieldValue(
+            text = newText,
+            selection = TextRange(newCursor)
+        )
+    }
+
+    fun deletePreviousGraphemeOrSelection(currentValue: TextFieldValue): TextFieldValue {
+        val currentText = currentValue.text
+        val selection = currentValue.selection
+        return if (selection.min != selection.max) {
+            val newText = currentText.removeRange(selection.min, selection.max)
+            TextFieldValue(
+                text = newText,
+                selection = TextRange(selection.min)
+            )
+        } else if (selection.min > 0) {
+            val cursor = selection.min
+            val codePointBefore = Character.codePointBefore(currentText, cursor)
+            val charCount = Character.charCount(codePointBefore)
+            val newText = currentText.substring(0, cursor - charCount) + currentText.substring(cursor)
+            TextFieldValue(
+                text = newText,
+                selection = TextRange(cursor - charCount)
+            )
+        } else {
+            currentValue
+        }
+    }
+
+    fun resolveReplyToStatus(
+        replyToId: String?,
+        myStatuses: List<StatusItem>,
+        partnerStatuses: List<StatusItem>
+    ): StatusItem? {
+        if (replyToId.isNullOrBlank()) return null
+        val rawId = replyToId.removePrefix("STATUS_")
+        return partnerStatuses.find { it.id == replyToId || it.id == rawId }
+            ?: myStatuses.find { it.id == replyToId || it.id == rawId }
+    }
+
+    suspend fun scrollToCenterItem(
+        listState: LazyListState,
+        listItemIndex: Int,
+        centerPaddingPx: Int
+    ) {
+        val viewportHeight = listState.layoutInfo.viewportSize.height
+        val centerOffset = -(viewportHeight / 2 - centerPaddingPx)
+        listState.animateScrollToItem(
+            index = listItemIndex,
+            scrollOffset = centerOffset
+        )
+    }
+
+    suspend fun adjustScrollForReactionPicker(
+        listState: LazyListState,
+        listItemIndex: Int,
+        pickerTotalHeightPx: Int,
+        currentBottomInsetPx: Int,
+        topPaddingPx: Int
+    ) {
+        val visibleInfo = listState.layoutInfo.visibleItemsInfo.find { it.index == listItemIndex } ?: return
+        val deltaHeightPx = (pickerTotalHeightPx - currentBottomInsetPx).coerceAtLeast(0)
+
+        if (visibleInfo.offset < deltaHeightPx) {
+            delay(50L)
+            listState.animateScrollToItem(
+                index = listItemIndex,
+                scrollOffset = topPaddingPx
+            )
+        } else {
+            delay(20L)
+            val desiredOffset = (visibleInfo.offset - deltaHeightPx).coerceAtLeast(0)
+            listState.scrollToItem(
+                index = listItemIndex,
+                scrollOffset = desiredOffset
+            )
+        }
+    }
+
+    fun computeStickyTopDateLabel(
+        layoutInfo: LazyListLayoutInfo,
+        reversedMessages: List<ChatMessage>,
+        topZonePx: Int,
+        pillHeightPx: Int
+    ): String? {
+        val visibleItems = layoutInfo.visibleItemsInfo
+        if (visibleItems.isEmpty() || reversedMessages.isEmpty()) {
+            return null
+        }
+
+        val viewportTop = layoutInfo.viewportEndOffset
+        val reachesTopOfScreen = visibleItems.any { it.offset + it.size >= viewportTop - topZonePx }
+        if (!reachesTopOfScreen) {
+            return null
+        }
+
+        val hasInlinePillAtTop = visibleItems.any { itemInfo ->
+            val msgIdx = itemInfo.index - 1
+            val msg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx) else null
+            val olderMsg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx + 1) else null
+            val isFirstOfDay = msg != null && (olderMsg == null || !isSameDay(msg.timestamp, olderMsg.timestamp))
+            if (isFirstOfDay) {
+                val itemTopEdge = itemInfo.offset + itemInfo.size
+                itemTopEdge in (viewportTop - topZonePx)..(viewportTop + pillHeightPx)
+            } else {
+                false
+            }
+        }
+
+        if (hasInlinePillAtTop) {
+            return null
+        }
+
+        val topItem = visibleItems
+            .filter { it.index > 0 && it.offset < viewportTop }
+            .maxByOrNull { it.index }
+            ?: visibleItems.filter { it.index > 0 }.maxByOrNull { it.index }
+
+        val topMsg = topItem?.let { reversedMessages.getOrNull(it.index - 1) }
+        return topMsg?.let { formatChatDateHeader(it.timestamp) }
+    }
+
+    fun isSameDay(t1: Long, t2: Long): Boolean {
+        if (t1 <= 0L || t2 <= 0L) return false
+        return try {
+            val d1 = Instant.ofEpochMilli(t1).atZone(ZoneId.systemDefault()).toLocalDate()
+            val d2 = Instant.ofEpochMilli(t2).atZone(ZoneId.systemDefault()).toLocalDate()
+            d1.isEqual(d2)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun formatChatDateHeader(timestamp: Long): String {
+        if (timestamp <= 0L) return ""
+        return try {
+            val msgDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
+            val today = LocalDate.now()
+            val daysDiff = ChronoUnit.DAYS.between(msgDate, today)
+
+            when {
+                msgDate.isEqual(today) -> "Today"
+                msgDate.isEqual(today.minusDays(1)) -> "Yesterday"
+                daysDiff in 2..6 -> {
+                    val dayFormatter = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH)
+                    msgDate.format(dayFormatter)
+                }
+                else -> {
+                    val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+                    msgDate.format(dateFormatter)
+                }
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+}
+
+@Composable
+internal fun ScrollToBottomButton(
+    visible: Boolean,
+    unreadCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val buttonBgColor = if (isDarkTheme) Color(0xFF1F222B) else Color.White
+    val buttonBorderColor = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
+    val iconTint = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.85f)
+    } else {
+        Color(0xFF1C1E26).copy(alpha = 0.82f)
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(durationMillis = 150)) + scaleIn(
+            initialScale = 0.82f,
+            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+            transformOrigin = TransformOrigin.Center
+        ),
+        exit = fadeOut(animationSpec = tween(durationMillis = 120)) + scaleOut(
+            targetScale = 0.82f,
+            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+            transformOrigin = TransformOrigin.Center
+        ),
+        modifier = modifier
+    ) {
+        Box(
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier
+                    .size(38.dp)
+                    .bounceClick(scaleDown = 0.90f) {
+                        onClick()
+                    },
+                shape = CircleShape,
+                color = buttonBgColor,
+                border = BorderStroke(width = 0.8.dp, color = buttonBorderColor),
+                shadowElevation = 3.dp
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = ScrollToBottomDoubleChevronIcon,
+                        contentDescription = "Scroll to bottom",
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+
+            if (unreadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-8).dp)
+                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                        .clip(CircleShape)
+                        .background(MomoPrimaryGradient)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        lineHeight = 11.sp,
+                        style = TextStyle(
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun StickyDateHeaderOverlay(
+    dateText: String?,
+    modifier: Modifier = Modifier
+) {
+    var displayedText by remember { mutableStateOf("") }
+    if (!dateText.isNullOrEmpty()) {
+        displayedText = dateText
+    }
+
+    AnimatedVisibility(
+        visible = !dateText.isNullOrEmpty(),
+        enter = fadeIn(animationSpec = tween(150)),
+        exit = fadeOut(animationSpec = tween(150)),
+        modifier = modifier
+    ) {
+        DateSeparatorPill(
+            text = displayedText
+        )
+    }
+}
+
+@Composable
+internal fun DateSeparatorPill(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = DatePillBackgroundColor,
+            shadowElevation = 2.dp
+        ) {
+            Text(
+                text = text,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.75f),
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.5.dp),
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeight = 14.sp
+                )
+            )
+        }
     }
 }
 
