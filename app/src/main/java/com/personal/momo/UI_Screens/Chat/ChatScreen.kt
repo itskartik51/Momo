@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -75,7 +76,10 @@ import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayerUpdate
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefWallpaperManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -116,7 +120,10 @@ fun ChatScreen(
 
     val partnerPresence by ChatEngine.partnerPresenceFlow.collectAsState()
     val messagesList by ChatRepository.messagesFlow.collectAsState()
-    val reversedMessages = remember(messagesList) { messagesList.asReversed() }
+    val hasMoreOlderMessages by ChatRepository.hasMoreOlderMessagesFlow.collectAsState()
+    val reversedDisplayItems = remember(messagesList) {
+        ChatTool.buildReversedDisplayItems(messagesList)
+    }
     val messageMap = remember(messagesList) { messagesList.associateBy { it.id } }
     val unreadIncomingCount = remember(messagesList, myCode) {
         messagesList.count { it.senderId != myCode && it.status < 3 }
@@ -177,10 +184,32 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    var isLoadingOlderPage by remember { mutableStateOf(false) }
+    var previousNewestMessageId by remember { mutableStateOf(messagesList.lastOrNull()?.id) }
+
+    // Silent upward pre-fetch: loads next 100 older messages 25 items before reaching the top edge
+    val shouldPreFetchOlder by remember(reversedDisplayItems.size, hasMoreOlderMessages) {
+        derivedStateOf {
+            hasMoreOlderMessages &&
+                reversedDisplayItems.isNotEmpty() &&
+                listState.firstVisibleItemIndex >= (reversedDisplayItems.size - 25).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(shouldPreFetchOlder, isLoadingOlderPage) {
+        if (shouldPreFetchOlder && !isLoadingOlderPage) {
+            isLoadingOlderPage = true
+            try {
+                ChatRepository.loadOlderPage(context, ChatRepository.PAGE_CHUNK_SIZE)
+            } finally {
+                isLoadingOlderPage = false
+            }
+        }
+    }
 
     val showScrollToBottomButton by remember {
         derivedStateOf {
-            reversedMessages.isNotEmpty() && listState.firstVisibleItemIndex >= 2
+            reversedDisplayItems.isNotEmpty() && listState.firstVisibleItemIndex >= 2
         }
     }
 
@@ -212,10 +241,9 @@ fun ChatScreen(
     var isSearchMode by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var currentMatchIndex by rememberSaveable { mutableIntStateOf(0) }
-    val searchEvalResult = remember(reversedMessages, searchQuery) {
-        PrefSearchManager.evaluateSearch(reversedMessages, searchQuery)
-    }
-    val matchingMessageIds = searchEvalResult.matchingMessageIds
+    var matchingMessageIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fallbackSearchMessageId by remember { mutableStateOf<String?>(null) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
 
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var highlightTimerJob by remember { mutableStateOf<Job?>(null) }
@@ -268,47 +296,55 @@ fun ChatScreen(
     }
 
     fun scrollToAndHighlightMessage(targetMessageId: String, forceScrollEvenIfVisible: Boolean = false) {
-        val targetIndex = reversedMessages.indexOfFirst { it.id == targetMessageId }
-        if (targetIndex >= 0) {
-            val listItemIndex = targetIndex + 1
-            val isAlreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == listItemIndex }
+        coroutineScope.launch {
+            val loaded = ChatRepository.ensureMessageLoadedInWindow(context, targetMessageId)
+            if (!loaded) return@launch
+            withFrameNanos { }
 
-            if (forceScrollEvenIfVisible || !isAlreadyVisible) {
-                coroutineScope.launch {
+            val latestItems = ChatTool.buildReversedDisplayItems(ChatRepository.messagesFlow.value)
+            val targetIndex = latestItems.indexOfFirst { it.message.id == targetMessageId }
+            if (targetIndex >= 0) {
+                val listItemIndex = targetIndex + 1
+                val isAlreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == listItemIndex }
+
+                if (forceScrollEvenIfVisible || !isAlreadyVisible) {
                     ChatTool.scrollToCenterItem(
                         listState = listState,
                         listItemIndex = listItemIndex,
                         centerPaddingPx = with(density) { 36.dp.roundToPx() }
                     )
                 }
-            }
 
-            highlightTimerJob?.cancel()
-            highlightedMessageId = targetMessageId
-            highlightTimerJob = coroutineScope.launch {
-                delay(900L)
-                if (highlightedMessageId == targetMessageId) {
-                    highlightedMessageId = null
+                highlightTimerJob?.cancel()
+                highlightedMessageId = targetMessageId
+                highlightTimerJob = coroutineScope.launch {
+                    delay(900L)
+                    if (highlightedMessageId == targetMessageId) {
+                        highlightedMessageId = null
+                    }
                 }
             }
         }
     }
 
     fun exitSearchMode() {
+        searchJob?.cancel()
         isSearchMode = false
         searchQuery = ""
         currentMatchIndex = 0
+        matchingMessageIds = emptyList()
+        fallbackSearchMessageId = null
         highlightTimerJob?.cancel()
         highlightedMessageId = null
         focusManager.clearFocus()
         keyboardController?.hide()
     }
 
-    val stickyTopDateLabel by remember(reversedMessages, density) {
+    val stickyTopDateLabel by remember(reversedDisplayItems, density) {
         derivedStateOf {
             ChatTool.computeStickyTopDateLabel(
                 layoutInfo = listState.layoutInfo,
-                reversedMessages = reversedMessages,
+                reversedDisplayItems = reversedDisplayItems,
                 topZonePx = with(density) { 52.dp.roundToPx() },
                 pillHeightPx = with(density) { 38.dp.roundToPx() }
             )
@@ -316,6 +352,7 @@ fun ChatScreen(
     }
 
     LaunchedEffect(Unit) {
+        ChatRepository.init(context)
         PrefNameManager.init(context)
         PrefProfileManager.init(context)
         PrefWallpaperManager.init(context)
@@ -329,6 +366,21 @@ fun ChatScreen(
             isSearchMode = true
             searchQuery = ""
             currentMatchIndex = 0
+            matchingMessageIds = emptyList()
+            fallbackSearchMessageId = null
+        }
+    }
+
+    // Release expanded RAM pages & transient thumbnail bitmaps when leaving ChatScreen
+    DisposableEffect(Unit) {
+        onDispose {
+            MediaRenderCache.trimMemory()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                ChatRepository.trimRamWindowToLatest(
+                    context = context.applicationContext,
+                    keepCount = ChatRepository.DEFAULT_RAM_WINDOW_SIZE
+                )
+            }
         }
     }
 
@@ -375,7 +427,7 @@ fun ChatScreen(
                 replyingToMessage = null
                 editingMessage = null
                 coroutineScope.launch {
-                    if (reversedMessages.isNotEmpty()) {
+                    if (reversedDisplayItems.isNotEmpty()) {
                         listState.animateScrollToItem(0)
                     }
                 }
@@ -406,7 +458,7 @@ fun ChatScreen(
             replyingToMessage = null
             editingMessage = null
             coroutineScope.launch {
-                if (reversedMessages.isNotEmpty()) {
+                if (reversedDisplayItems.isNotEmpty()) {
                     listState.animateScrollToItem(0)
                 }
             }
@@ -528,10 +580,17 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messagesList.size) {
-        if (messagesList.isNotEmpty() && !isSelectionMode && !isSearchMode) {
+    // Only auto-scroll to bottom when a NEW message arrives at the bottom (not when older chunks prepend at top!)
+    val currentNewestMessageId = messagesList.lastOrNull()?.id
+    LaunchedEffect(currentNewestMessageId) {
+        if (currentNewestMessageId != null &&
+            currentNewestMessageId != previousNewestMessageId &&
+            !isSelectionMode &&
+            !isSearchMode
+        ) {
             listState.animateScrollToItem(0)
         }
+        previousNewestMessageId = currentNewestMessageId
     }
 
     LaunchedEffect(partnerPresence.isTyping) {
@@ -697,26 +756,33 @@ fun ChatScreen(
                     query = searchQuery,
                     onQueryChange = { newQuery ->
                         searchQuery = newQuery
+                        searchJob?.cancel()
                         if (newQuery.isEmpty()) {
                             currentMatchIndex = 0
+                            matchingMessageIds = emptyList()
+                            fallbackSearchMessageId = null
                             highlightTimerJob?.cancel()
                             highlightedMessageId = null
                         } else {
-                            val updatedEval = PrefSearchManager.evaluateSearch(
-                                reversedMessages = reversedMessages,
-                                query = newQuery
-                            )
-                            currentMatchIndex = updatedEval.initialMatchIndex
-                            val targetMatchId = updatedEval.matchingMessageIds.getOrNull(updatedEval.initialMatchIndex)
-                                ?: updatedEval.fallbackScrollMessageId
-                            if (targetMatchId != null) {
-                                scrollToAndHighlightMessage(
-                                    targetMessageId = targetMatchId,
-                                    forceScrollEvenIfVisible = true
+                            searchJob = coroutineScope.launch {
+                                val updatedEval = ChatRepository.searchAllHistory(
+                                    context = context,
+                                    query = newQuery
                                 )
-                            } else {
-                                highlightTimerJob?.cancel()
-                                highlightedMessageId = null
+                                matchingMessageIds = updatedEval.matchingMessageIds
+                                fallbackSearchMessageId = updatedEval.fallbackScrollMessageId
+                                currentMatchIndex = updatedEval.initialMatchIndex
+                                val targetMatchId = updatedEval.matchingMessageIds.getOrNull(updatedEval.initialMatchIndex)
+                                    ?: updatedEval.fallbackScrollMessageId
+                                if (targetMatchId != null) {
+                                    scrollToAndHighlightMessage(
+                                        targetMessageId = targetMatchId,
+                                        forceScrollEvenIfVisible = true
+                                    )
+                                } else {
+                                    highlightTimerJob?.cancel()
+                                    highlightedMessageId = null
+                                }
                             }
                         }
                     },
@@ -749,7 +815,7 @@ fun ChatScreen(
                         focusManager.clearFocus()
                         keyboardController?.hide()
                         val targetId = matchingMessageIds.getOrNull(currentMatchIndex)
-                            ?: searchEvalResult.fallbackScrollMessageId
+                            ?: fallbackSearchMessageId
                         if (targetId != null) {
                             scrollToAndHighlightMessage(
                                 targetMessageId = targetId,
@@ -842,7 +908,8 @@ fun ChatScreen(
                         )
                     }
 
-                    itemsIndexed(reversedMessages, key = { _, message -> message.id }) { index, message ->
+                    itemsIndexed(reversedDisplayItems, key = { _, item -> item.message.id }) { index, displayItem ->
+                        val message = displayItem.message
                         val isOutgoing = message.senderId == myCode
                         val isSelected = selectedMessageIds.contains(message.id)
                         val isHighlighted = message.id == highlightedMessageId
@@ -857,20 +924,6 @@ fun ChatScreen(
                         }
 
                         val isStatusActive = replyToStatus != null
-
-                        val prevChronologicalMsg = reversedMessages.getOrNull(index + 1)
-                        val isFirstInDay = prevChronologicalMsg == null ||
-                            !ChatTool.isSameDay(message.timestamp, prevChronologicalMsg.timestamp)
-                        val isFirstInSenderGroup = isFirstInDay || prevChronologicalMsg?.senderId != message.senderId
-
-                        val nextChronologicalMsg = reversedMessages.getOrNull(index - 1)
-                        val isDayChangedToNext = nextChronologicalMsg == null ||
-                            !ChatTool.isSameDay(message.timestamp, nextChronologicalMsg.timestamp)
-                        val isNextSameSender = !isDayChangedToNext && nextChronologicalMsg?.senderId == message.senderId
-                        val isNextSameGroup = isNextSameSender &&
-                            (nextChronologicalMsg?.let { isSameMinute(message.timestamp, it.timestamp) } ?: false)
-                        val isLastInGroup = !isNextSameGroup
-                        val isLastInSenderGroup = !isNextSameSender
 
                         Column(
                             modifier = Modifier
@@ -887,21 +940,16 @@ fun ChatScreen(
                                     )
                                 )
                         ) {
-                            if (isFirstInDay) {
-                                val dateHeaderText = remember(message.timestamp) {
-                                    ChatTool.formatChatDateHeader(message.timestamp)
-                                }
-                                if (dateHeaderText.isNotEmpty()) {
-                                    DateSeparatorPill(
-                                        text = dateHeaderText,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(
-                                                top = if (index == reversedMessages.lastIndex) 4.dp else 12.dp,
-                                                bottom = 10.dp
-                                            )
-                                    )
-                                }
+                            if (displayItem.isFirstInDay && displayItem.dateHeaderText.isNotEmpty()) {
+                                DateSeparatorPill(
+                                    text = displayItem.dateHeaderText,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            top = if (index == reversedDisplayItems.lastIndex) 4.dp else 12.dp,
+                                            bottom = 10.dp
+                                        )
+                                )
                             }
 
                             MessageBubbleRow(
@@ -919,9 +967,9 @@ fun ChatScreen(
                                     initialKnownIds.add(finishedId)
                                     completedEntryAnimationIds = completedEntryAnimationIds + finishedId
                                 },
-                                isFirstInSenderGroup = isFirstInSenderGroup,
-                                isLastInGroup = isLastInGroup,
-                                isLastInSenderGroup = isLastInSenderGroup,
+                                isFirstInSenderGroup = displayItem.isFirstInSenderGroup,
+                                isLastInGroup = displayItem.isLastInGroup,
+                                isLastInSenderGroup = displayItem.isLastInSenderGroup,
                                 myCode = myCode,
                                 partnerDisplayName = partnerDisplayName,
                                 onToggleSelect = { id ->
@@ -965,7 +1013,7 @@ fun ChatScreen(
                                     reactingMessageId = targetId
 
                                     coroutineScope.launch {
-                                        val targetIndex = reversedMessages.indexOfFirst { it.id == targetId }
+                                        val targetIndex = reversedDisplayItems.indexOfFirst { it.message.id == targetId }
                                         if (targetIndex >= 0) {
                                             ChatTool.adjustScrollForReactionPicker(
                                                 listState = listState,
@@ -1084,7 +1132,7 @@ fun ChatScreen(
                             replyingToMessage = null
                             editingMessage = null
                             coroutineScope.launch {
-                                if (reversedMessages.isNotEmpty()) {
+                                if (reversedDisplayItems.isNotEmpty()) {
                                     listState.animateScrollToItem(0)
                                 }
                             }
@@ -1108,7 +1156,7 @@ fun ChatScreen(
                                     inputTextFieldValue = TextFieldValue("")
                                     replyingToMessage = null
                                     coroutineScope.launch {
-                                        if (reversedMessages.isNotEmpty()) {
+                                        if (reversedDisplayItems.isNotEmpty()) {
                                             listState.animateScrollToItem(0)
                                         }
                                     }
@@ -1145,7 +1193,7 @@ fun ChatScreen(
                                     inputTextFieldValue = TextFieldValue("")
                                     replyingToMessage = null
                                     coroutineScope.launch {
-                                        if (reversedMessages.isNotEmpty()) {
+                                        if (reversedDisplayItems.isNotEmpty()) {
                                             listState.animateScrollToItem(0)
                                         }
                                     }
@@ -1216,7 +1264,7 @@ fun ChatScreen(
                                     replyingToMessage = null
                                     editingMessage = null
                                     coroutineScope.launch {
-                                        if (reversedMessages.isNotEmpty()) {
+                                        if (reversedDisplayItems.isNotEmpty()) {
                                             listState.animateScrollToItem(0)
                                         }
                                     }
