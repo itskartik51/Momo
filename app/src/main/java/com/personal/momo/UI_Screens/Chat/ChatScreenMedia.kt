@@ -72,9 +72,9 @@ import java.io.File
 import java.util.Locale
 
 internal object MediaRenderCache {
-    private val ratioCache = LruCache<String, Float>(300)
-    private val blurCache = LruCache<String, Bitmap>(150)
-    private val fileCache = LruCache<String, File>(300)
+    private val ratioCache = LruCache<String, Float>(200)
+    private val blurCache = LruCache<String, Bitmap>(80)
+    private val fileCache = LruCache<String, File>(200)
 
     @Volatile
     private var sharedStickerLoader: ImageLoader? = null
@@ -87,6 +87,11 @@ internal object MediaRenderCache {
 
     fun getFile(path: String): File? = fileCache.get(path)
     fun putFile(path: String, file: File) { fileCache.put(path, file) }
+
+    fun trimMemory() {
+        blurCache.evictAll()
+        fileCache.evictAll()
+    }
 
     fun getStickerImageLoader(context: Context): ImageLoader {
         val existing = sharedStickerLoader
@@ -320,16 +325,20 @@ internal fun MediaBubbleMessageContent(
     }
 
     val mediaAspectRatio = remember(message.id, mediaFile, blurBitmap) {
-        val active = mediaFile
-        val ratio = when {
-            active != null -> calculateMediaAspectRatio(active, message.mediaType == 2)
-            blurBitmap != null && blurBitmap.width > 0 && blurBitmap.height > 0 -> {
-                (blurBitmap.width.toFloat() / blurBitmap.height.toFloat()).coerceIn(0.68f, 1.75f)
+        MediaRenderCache.getAspectRatio(message.id) ?: run {
+            val active = mediaFile
+            val ratio = when {
+                active != null -> calculateMediaAspectRatio(active, message.mediaType == 2)
+                blurBitmap != null && blurBitmap.width > 0 && blurBitmap.height > 0 -> {
+                    (blurBitmap.width.toFloat() / blurBitmap.height.toFloat()).coerceIn(0.68f, 1.75f)
+                }
+                else -> 1f
             }
-            else -> 1f
+            if (active != null || blurBitmap != null) {
+                MediaRenderCache.putAspectRatio(message.id, ratio)
+            }
+            ratio
         }
-        MediaRenderCache.putAspectRatio(message.id, ratio)
-        ratio
     }
 
     val progressMap by ChatEngine.mediaProgressFlow.collectAsState()
