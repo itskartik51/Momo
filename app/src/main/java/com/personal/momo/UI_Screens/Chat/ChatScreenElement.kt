@@ -107,6 +107,28 @@ internal val CloseReactionIcon: ImageVector by lazy {
     ).build()
 }
 
+private val WhatsAppDoubleTickIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "WhatsAppDoubleTick",
+        defaultWidth = 19.dp,
+        defaultHeight = 14.5.dp,
+        viewportWidth = 31.6f,
+        viewportHeight = 24f
+    ).addPath(
+        // Front complete checkmark (exact same stroke & angle as single tick)
+        pathData = PathParser().parsePathString(
+            "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).addPath(
+        // Back checkmark with transparent WhatsApp-style cutout gap
+        pathData = PathParser().parsePathString(
+            "M15.52 15.09L16.6 16.17 27.19 5.59 28.6 7 16.6 19 14.1 16.5z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
 @Composable
 internal fun ReactionPickerHeader(
     onCancel: () -> Unit
@@ -345,8 +367,8 @@ internal fun QuotedReplySnippet(
 
     val isMedia = replyMessage.mediaType > 0
     val previewText = when {
-        replyMessage.mediaType == 1 -> if (replyMessage.text.isNotBlank()) "📷 ${replyMessage.text}" else "📷 Photo"
-        replyMessage.mediaType == 2 -> if (replyMessage.text.isNotBlank()) "🎥 ${replyMessage.text}" else "🎥 Video"
+        replyMessage.mediaType == 1 -> if (replyMessage.text.isNotBlank()) "胴 ${replyMessage.text}" else "胴 Photo"
+        replyMessage.mediaType == 2 -> if (replyMessage.text.isNotBlank()) "磁 ${replyMessage.text}" else "磁 Video"
         else -> replyMessage.text.ifBlank { "Message" }
     }
 
@@ -508,46 +530,20 @@ internal fun BubbleStatusTicks(status: Int) {
                 )
             }
             2 -> {
-                Box(
-                    modifier = Modifier.width(18.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Delivered",
-                        tint = defaultTickColor,
-                        modifier = Modifier.size(14.5.dp)
-                    )
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        tint = defaultTickColor,
-                        modifier = Modifier
-                            .padding(start = 4.5.dp)
-                            .size(14.5.dp)
-                    )
-                }
+                Icon(
+                    imageVector = WhatsAppDoubleTickIcon,
+                    contentDescription = "Delivered",
+                    tint = defaultTickColor,
+                    modifier = Modifier.size(width = 19.dp, height = 14.5.dp)
+                )
             }
             3 -> {
-                Box(
-                    modifier = Modifier.width(18.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = "Read",
-                        tint = readTickAquaMint,
-                        modifier = Modifier.size(14.5.dp)
-                    )
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        tint = readTickAquaMint,
-                        modifier = Modifier
-                            .padding(start = 4.5.dp)
-                            .size(14.5.dp)
-                    )
-                }
+                Icon(
+                    imageVector = WhatsAppDoubleTickIcon,
+                    contentDescription = "Read",
+                    tint = readTickAquaMint,
+                    modifier = Modifier.size(width = 19.dp, height = 14.5.dp)
+                )
             }
         }
     }
