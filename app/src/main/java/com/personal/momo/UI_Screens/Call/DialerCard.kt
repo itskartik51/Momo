@@ -59,16 +59,16 @@ import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val DialerVibrateIcon: ImageVector by lazy {
+private val DialerShoutIcon: ImageVector by lazy {
     ImageVector.Builder(
-        name = "DialerVibrateIcon",
+        name = "DialerShoutIcon",
         defaultWidth = 24.dp,
         defaultHeight = 24.dp,
         viewportWidth = 24f,
         viewportHeight = 24f
     ).addPath(
         pathData = PathParser().parsePathString(
-            "M0 15h2V9H0v6zm3 2h2V7H3v10zm19-8v6h2V9h-2zm-3 8h2V7h-2v10zM16.5 3h-9C6.67 3 6 3.67 6 4.5v15c0 .83.67 1.5 1.5 1.5h9c.83 0 1.5-.67 1.5-1.5v-15c0-.83-.67-1.5-1.5-1.5zM16 19H8V5h8v14z"
+            "M9 13c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4zm7.76-9.64l-1.68 1.69c.84 1.18.84 2.71 0 3.89l1.68 1.69c2.02-2.02 2.02-5.07 0-7.27zM20.07 2l-1.63 1.63c2.77 3.02 2.77 7.56 0 10.74L20.07 16c3.9-3.89 3.91-9.95 0-14z"
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).build()
@@ -200,7 +200,7 @@ fun DialerCard(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // Right: (Shout/Vibrate Icon) | (VC Icon) | (Call Icon)
+            // Right: (Shout Icon) | (VC Icon) | (Call Icon)
             // Single Tap = Send shout to partner; 500ms Hold = Local self-test on own device
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -257,8 +257,8 @@ fun DialerCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = DialerVibrateIcon,
-                        contentDescription = "Send Silent Vibrate Nudge",
+                        imageVector = DialerShoutIcon,
+                        contentDescription = "Send Heartbeat Shout",
                         tint = if (isNudgeCoolingDown) {
                             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                         } else {
