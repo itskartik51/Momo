@@ -58,7 +58,7 @@ import java.util.Locale
  * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, FCM Wake-Up,
  * WhatsApp-style Calling -> Ringing -> Connecting / On another call / Declined handshakes,
  * Native Missed Call notifications, Two-Way Voice <-> Video Switch, Wi-Fi <-> Mobile Data handover,
- * and Dual-Path (RTDB + FCM) Stealth Heartbeat Vibrate Nudges.
+ * and Dual-Path (RTDB + FCM) Synchronized Heartbeat Vibrate + Audio Nudges.
  */
 object CallManager {
     var isCallActive by mutableStateOf(false)
@@ -206,7 +206,7 @@ object CallManager {
     }
 
     /**
-     * Dispatches a stealth heartbeat vibrate nudge via RTDB (instant when partner app is open)
+     * Dispatches a stealth heartbeat nudge via RTDB (instant when partner app is open)
      * and Firebase Cloud Function -> High-Priority Data-Only FCM (when app is killed/locked).
      */
     fun sendVibrateNudge(context: Context): Boolean {
@@ -228,9 +228,9 @@ object CallManager {
     }
 
     /**
-     * Unified, deduplicated stealth heartbeat vibrator called by both the live RTDB listener
+     * Unified, deduplicated stealth heartbeat trigger called by both the live RTDB listener
      * (when app is open) and MomoFirebaseMessagingService (when app is closed/killed).
-     * Uses standard ON/OFF waveform + USAGE_NOTIFICATION for reliable Samsung One UI & A12 motor playback.
+     * Plays both the 1.16s motor waveform and synchronized heartbeat audio cue ("lub-dub ... lub-dub").
      */
     @Synchronized
     @SuppressLint("InvalidWakeLockTag")
@@ -259,7 +259,7 @@ object CallManager {
         }
         lastVibrateExecutedMs = now
 
-        // Brief CPU-only wake lock (never wakes screen) so full 1.16s pattern finishes while locked
+        // Brief CPU-only wake lock (never wakes screen) so full 1.16s vibration & sound finish while locked
         try {
             val powerManager = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val wakeLock = powerManager?.newWakeLock(
@@ -268,6 +268,9 @@ object CallManager {
             )
             wakeLock?.acquire(2_200L)
         } catch (_: Throwable) {}
+
+        // Trigger synchronized 1.16s heartbeat audio cue (Ringtone stream in Normal mode, Media fallback in Silent)
+        CallSounds.playHeartbeatCue(ctx)
 
         val vibrator: Vibrator = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -283,7 +286,7 @@ object CallManager {
 
         if (!vibrator.hasVibrator()) return
 
-        // Standard ON/OFF heartbeat double-knock (no custom amplitudes for universal Samsung A12 compatibility)
+        // Standard ON/OFF heartbeat double-knock matching CallSounds.playHeartbeatCue timings
         val timings = longArrayOf(0L, 110L, 90L, 150L, 450L, 110L, 90L, 160L)
 
         try {
@@ -780,7 +783,7 @@ object CallManager {
             }
         )
 
-        // Live RTDB listener for instant (~0.2s) stealth vibrate delivery while app is open
+        // Live RTDB listener for instant (~0.2s) stealth heartbeat delivery while app is open
         FirestoreCallService.startVibrateNudgeListener(
             myUserId = expectedNudgeId,
             onVibrateNudgeReceived = { receiver, timestamp ->
