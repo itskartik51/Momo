@@ -89,7 +89,97 @@ private val ScrollToBottomDoubleChevronIcon: ImageVector by lazy {
     ).build()
 }
 
+/**
+ * Pre-computed UI metadata per message row so status/typing updates never re-parse
+ * dates or recalculate sender/minute bubble grouping during scroll.
+ */
+internal data class ChatDisplayItem(
+    val message: ChatMessage,
+    val isFirstInDay: Boolean,
+    val isFirstInSenderGroup: Boolean,
+    val isLastInGroup: Boolean,
+    val isLastInSenderGroup: Boolean,
+    val dateHeaderText: String
+)
+
 object ChatTool {
+
+    internal fun buildReversedDisplayItems(chronologicalMessages: List<ChatMessage>): List<ChatDisplayItem> {
+        val count = chronologicalMessages.size
+        if (count == 0) return emptyList()
+
+        val zoneId = ZoneId.systemDefault()
+        val today = LocalDate.now(zoneId)
+        val yesterday = today.minusDays(1)
+        val dayFormatter = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH)
+        val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
+
+        val localDates = Array<LocalDate?>(count) { idx ->
+            val ts = chronologicalMessages[idx].timestamp
+            if (ts > 0L) {
+                runCatching { Instant.ofEpochMilli(ts).atZone(zoneId).toLocalDate() }.getOrNull()
+            } else null
+        }
+
+        val reversedResult = ArrayList<ChatDisplayItem>(count)
+        for (revIdx in 0 until count) {
+            val origIdx = count - 1 - revIdx
+            val msg = chronologicalMessages[origIdx]
+            val msgDate = localDates[origIdx]
+
+            val olderOrigIdx = origIdx - 1
+            val olderMsg = if (olderOrigIdx >= 0) chronologicalMessages[olderOrigIdx] else null
+            val olderDate = if (olderOrigIdx >= 0) localDates[olderOrigIdx] else null
+
+            val isFirstInDay = olderMsg == null ||
+                msgDate == null ||
+                olderDate == null ||
+                !msgDate.isEqual(olderDate)
+
+            val isFirstInSenderGroup = isFirstInDay || olderMsg?.senderId != msg.senderId
+
+            val newerOrigIdx = origIdx + 1
+            val newerMsg = if (newerOrigIdx < count) chronologicalMessages[newerOrigIdx] else null
+            val newerDate = if (newerOrigIdx < count) localDates[newerOrigIdx] else null
+
+            val isDayChangedToNext = newerMsg == null ||
+                msgDate == null ||
+                newerDate == null ||
+                !msgDate.isEqual(newerDate)
+
+            val isNextSameSender = !isDayChangedToNext && newerMsg?.senderId == msg.senderId
+            val isNextSameGroup = isNextSameSender &&
+                (newerMsg != null && isSameMinute(msg.timestamp, newerMsg.timestamp))
+
+            val isLastInGroup = !isNextSameGroup
+            val isLastInSenderGroup = !isNextSameSender
+
+            val headerText = if (isFirstInDay && msgDate != null) {
+                val daysDiff = ChronoUnit.DAYS.between(msgDate, today)
+                when {
+                    msgDate.isEqual(today) -> "Today"
+                    msgDate.isEqual(yesterday) -> "Yesterday"
+                    daysDiff in 2..6 -> msgDate.format(dayFormatter)
+                    else -> msgDate.format(dateFormatter)
+                }
+            } else {
+                ""
+            }
+
+            reversedResult.add(
+                ChatDisplayItem(
+                    message = msg,
+                    isFirstInDay = isFirstInDay,
+                    isFirstInSenderGroup = isFirstInSenderGroup,
+                    isLastInGroup = isLastInGroup,
+                    isLastInSenderGroup = isLastInSenderGroup,
+                    dateHeaderText = headerText
+                )
+            )
+        }
+
+        return reversedResult
+    }
 
     fun copyMessagesToClipboard(
         context: Context,
@@ -251,14 +341,14 @@ object ChatTool {
         }
     }
 
-    fun computeStickyTopDateLabel(
+    internal fun computeStickyTopDateLabel(
         layoutInfo: LazyListLayoutInfo,
-        reversedMessages: List<ChatMessage>,
+        reversedDisplayItems: List<ChatDisplayItem>,
         topZonePx: Int,
         pillHeightPx: Int
     ): String? {
         val visibleItems = layoutInfo.visibleItemsInfo
-        if (visibleItems.isEmpty() || reversedMessages.isEmpty()) {
+        if (visibleItems.isEmpty() || reversedDisplayItems.isEmpty()) {
             return null
         }
 
@@ -270,10 +360,8 @@ object ChatTool {
 
         val hasInlinePillAtTop = visibleItems.any { itemInfo ->
             val msgIdx = itemInfo.index - 1
-            val msg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx) else null
-            val olderMsg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx + 1) else null
-            val isFirstOfDay = msg != null && (olderMsg == null || !isSameDay(msg.timestamp, olderMsg.timestamp))
-            if (isFirstOfDay) {
+            val displayItem = if (msgIdx >= 0) reversedDisplayItems.getOrNull(msgIdx) else null
+            if (displayItem != null && displayItem.isFirstInDay) {
                 val itemTopEdge = itemInfo.offset + itemInfo.size
                 itemTopEdge in (viewportTop - topZonePx)..(viewportTop + pillHeightPx)
             } else {
@@ -290,8 +378,8 @@ object ChatTool {
             .maxByOrNull { it.index }
             ?: visibleItems.filter { it.index > 0 }.maxByOrNull { it.index }
 
-        val topMsg = topItem?.let { reversedMessages.getOrNull(it.index - 1) }
-        return topMsg?.let { formatChatDateHeader(it.timestamp) }
+        val topDisplayItem = topItem?.let { reversedDisplayItems.getOrNull(it.index - 1) }
+        return topDisplayItem?.let { formatChatDateHeader(it.message.timestamp) }
     }
 
     fun isSameDay(t1: Long, t2: Long): Boolean {
