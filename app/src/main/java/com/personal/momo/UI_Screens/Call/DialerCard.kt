@@ -1,10 +1,16 @@
 package com.personal.momo.UI_Screens.Call
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -37,7 +43,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -105,10 +113,21 @@ fun DialerCard(
     onStartVoiceCall: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     var isNudgeCoolingDown by remember { mutableStateOf(false) }
+    var isShoutPressed by remember { mutableStateOf(false) }
     val shakeRotation = remember { Animatable(0f) }
+
+    val shoutButtonScale by animateFloatAsState(
+        targetValue = if (isShoutPressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "ShoutButtonScale"
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -181,7 +200,8 @@ fun DialerCard(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // Right: (Vibrate Icon) | (VC Icon) | (Call Icon) in Theme White/Black
+            // Right: (Shout/Vibrate Icon) | (VC Icon) | (Call Icon)
+            // Single Tap = Send shout to partner; 500ms Hold = Local self-test on own device
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -189,21 +209,47 @@ fun DialerCard(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
+                        .graphicsLayer {
+                            scaleX = shoutButtonScale
+                            scaleY = shoutButtonScale
+                        }
                         .clip(CircleShape)
-                        .bounceClick(scaleDown = 0.94f) {
-                            if (!isNudgeCoolingDown) {
-                                val sent = onSendVibrateNudge()
-                                if (sent) {
-                                    isNudgeCoolingDown = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    coroutineScope.launch {
-                                        repeat(3) {
-                                            shakeRotation.animateTo(-12f, tween(55))
-                                            shakeRotation.animateTo(12f, tween(55))
+                        .pointerInput(isNudgeCoolingDown) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                isShoutPressed = true
+                                var holdTriggered = false
+
+                                val holdJob = coroutineScope.launch {
+                                    delay(500L)
+                                    holdTriggered = true
+                                    isShoutPressed = false
+                                    ShoutManager.testLocalShout(context)
+                                    repeat(3) {
+                                        shakeRotation.animateTo(-12f, tween(55))
+                                        shakeRotation.animateTo(12f, tween(55))
+                                    }
+                                    shakeRotation.animateTo(0f, tween(55))
+                                }
+
+                                val up = waitForUpOrCancellation()
+                                holdJob.cancel()
+                                isShoutPressed = false
+
+                                if (up != null && !holdTriggered && !isNudgeCoolingDown) {
+                                    val sent = onSendVibrateNudge()
+                                    if (sent) {
+                                        isNudgeCoolingDown = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        coroutineScope.launch {
+                                            repeat(3) {
+                                                shakeRotation.animateTo(-12f, tween(55))
+                                                shakeRotation.animateTo(12f, tween(55))
+                                            }
+                                            shakeRotation.animateTo(0f, tween(55))
+                                            delay(3600L)
+                                            isNudgeCoolingDown = false
                                         }
-                                        shakeRotation.animateTo(0f, tween(55))
-                                        delay(3600L)
-                                        isNudgeCoolingDown = false
                                     }
                                 }
                             }
