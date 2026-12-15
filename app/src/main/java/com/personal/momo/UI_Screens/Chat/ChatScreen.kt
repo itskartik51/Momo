@@ -10,14 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,25 +21,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,15 +48,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -78,15 +58,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -100,36 +75,10 @@ import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayerUpdate
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefWallpaperManager
-import com.personal.momo.UI_Screens.MomoPrimaryGradient
-import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
-import java.util.Locale
 import kotlin.math.abs
-
-private val DatePillBackgroundColor = Color(0xFF1B1C24).copy(alpha = 0.90f)
-
-private val ScrollToBottomDoubleChevronIcon: ImageVector by lazy {
-    ImageVector.Builder(
-        name = "ScrollToBottomDoubleChevron",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f
-    ).addPath(
-        pathData = PathParser().parsePathString(
-            "M7.41 6.59L12 11.17l4.59-4.58L18 8l-6 6-6-6 1.41-1.41zM7.41 12.59L12 17.17l4.59-4.58L18 14l-6 6-6-6 1.41-1.41z"
-        ).toNodes(),
-        fill = SolidColor(Color.White)
-    ).build()
-}
 
 @Composable
 fun ChatScreen(
@@ -187,15 +136,6 @@ fun ChatScreen(
     }
 
     fun launchHeaderCall(isVideo: Boolean) {
-        val hasAudio = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCamera = !isVideo || ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-
         val startAction = {
             ChatEngine.setTyping(context, false)
             CallManager.startCall(
@@ -204,15 +144,11 @@ fun ChatScreen(
             )
         }
 
-        if (hasAudio && hasCamera) {
+        if (ChatTool.hasCallPermissions(context, isVideo)) {
             startAction()
         } else {
             pendingHeaderCallAction = startAction
-            val permsToRequest = buildList {
-                if (!hasAudio) add(Manifest.permission.RECORD_AUDIO)
-                if (isVideo && !hasCamera) add(Manifest.permission.CAMERA)
-            }.toTypedArray()
-            callPermissionsLauncher.launch(permsToRequest)
+            callPermissionsLauncher.launch(ChatTool.requiredCallPermissions(context, isVideo))
         }
     }
 
@@ -291,12 +227,10 @@ fun ChatScreen(
         messagesList.filter { it.id in selectedMessageIds }
     }
     val canEdit = remember(selectedMessages, myCode) {
-        selectedMessages.size == 1 &&
-            selectedMessages.first().senderId == myCode &&
-            selectedMessages.first().mediaType == 0
+        ChatTool.canEditSelection(selectedMessages, myCode)
     }
     val canUnsend = remember(selectedMessages, myCode) {
-        selectedMessages.isNotEmpty() && selectedMessages.all { it.senderId == myCode }
+        ChatTool.canUnsendSelection(selectedMessages, myCode)
     }
 
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -341,11 +275,10 @@ fun ChatScreen(
 
             if (forceScrollEvenIfVisible || !isAlreadyVisible) {
                 coroutineScope.launch {
-                    val viewportHeight = listState.layoutInfo.viewportSize.height
-                    val centerOffset = -(viewportHeight / 2 - with(density) { 36.dp.roundToPx() })
-                    listState.animateScrollToItem(
-                        index = listItemIndex,
-                        scrollOffset = centerOffset
+                    ChatTool.scrollToCenterItem(
+                        listState = listState,
+                        listItemIndex = listItemIndex,
+                        centerPaddingPx = with(density) { 36.dp.roundToPx() }
                     )
                 }
             }
@@ -373,45 +306,12 @@ fun ChatScreen(
 
     val stickyTopDateLabel by remember(reversedMessages, density) {
         derivedStateOf {
-            val layoutInfo = listState.layoutInfo
-            val visibleItems = layoutInfo.visibleItemsInfo
-            if (visibleItems.isEmpty() || reversedMessages.isEmpty()) {
-                null
-            } else {
-                val viewportTop = layoutInfo.viewportEndOffset
-                val topZonePx = with(density) { 52.dp.roundToPx() }
-                val pillHeightPx = with(density) { 38.dp.roundToPx() }
-
-                val reachesTopOfScreen = visibleItems.any { it.offset + it.size >= viewportTop - topZonePx }
-                if (!reachesTopOfScreen) {
-                    null
-                } else {
-                    val hasInlinePillAtTop = visibleItems.any { itemInfo ->
-                        val msgIdx = itemInfo.index - 1
-                        val msg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx) else null
-                        val olderMsg = if (msgIdx >= 0) reversedMessages.getOrNull(msgIdx + 1) else null
-                        val isFirstOfDay = msg != null && (olderMsg == null || !isSameDay(msg.timestamp, olderMsg.timestamp))
-                        if (isFirstOfDay) {
-                            val itemTopEdge = itemInfo.offset + itemInfo.size
-                            itemTopEdge in (viewportTop - topZonePx)..(viewportTop + pillHeightPx)
-                        } else {
-                            false
-                        }
-                    }
-
-                    if (hasInlinePillAtTop) {
-                        null
-                    } else {
-                        val topItem = visibleItems
-                            .filter { it.index > 0 && it.offset < viewportTop }
-                            .maxByOrNull { it.index }
-                            ?: visibleItems.filter { it.index > 0 }.maxByOrNull { it.index }
-
-                        val topMsg = topItem?.let { reversedMessages.getOrNull(it.index - 1) }
-                        topMsg?.let { formatChatDateHeader(it.timestamp) }
-                    }
-                }
-            }
+            ChatTool.computeStickyTopDateLabel(
+                layoutInfo = listState.layoutInfo,
+                reversedMessages = reversedMessages,
+                topZonePx = with(density) { 52.dp.roundToPx() },
+                pillHeightPx = with(density) { 38.dp.roundToPx() }
+            )
         }
     }
 
@@ -953,24 +853,22 @@ fun ChatScreen(
                         val replyToMsg = message.replyToId?.let { messageMap[it] }
 
                         val replyToStatus = remember(message.replyToId, myStatuses, partnerStatuses) {
-                            val rid = message.replyToId
-                            if (!rid.isNullOrBlank()) {
-                                val rawId = rid.removePrefix("STATUS_")
-                                partnerStatuses.find { it.id == rid || it.id == rawId }
-                                    ?: myStatuses.find { it.id == rid || it.id == rawId }
-                            } else null
+                            ChatTool.resolveReplyToStatus(message.replyToId, myStatuses, partnerStatuses)
                         }
 
                         val isStatusActive = replyToStatus != null
 
                         val prevChronologicalMsg = reversedMessages.getOrNull(index + 1)
-                        val isFirstInDay = prevChronologicalMsg == null || !isSameDay(message.timestamp, prevChronologicalMsg.timestamp)
+                        val isFirstInDay = prevChronologicalMsg == null ||
+                            !ChatTool.isSameDay(message.timestamp, prevChronologicalMsg.timestamp)
                         val isFirstInSenderGroup = isFirstInDay || prevChronologicalMsg?.senderId != message.senderId
 
                         val nextChronologicalMsg = reversedMessages.getOrNull(index - 1)
-                        val isDayChangedToNext = nextChronologicalMsg == null || !isSameDay(message.timestamp, nextChronologicalMsg.timestamp)
+                        val isDayChangedToNext = nextChronologicalMsg == null ||
+                            !ChatTool.isSameDay(message.timestamp, nextChronologicalMsg.timestamp)
                         val isNextSameSender = !isDayChangedToNext && nextChronologicalMsg?.senderId == message.senderId
-                        val isNextSameGroup = isNextSameSender && (nextChronologicalMsg?.let { isSameMinute(message.timestamp, it.timestamp) } ?: false)
+                        val isNextSameGroup = isNextSameSender &&
+                            (nextChronologicalMsg?.let { isSameMinute(message.timestamp, it.timestamp) } ?: false)
                         val isLastInGroup = !isNextSameGroup
                         val isLastInSenderGroup = !isNextSameSender
 
@@ -991,7 +889,7 @@ fun ChatScreen(
                         ) {
                             if (isFirstInDay) {
                                 val dateHeaderText = remember(message.timestamp) {
-                                    formatChatDateHeader(message.timestamp)
+                                    ChatTool.formatChatDateHeader(message.timestamp)
                                 }
                                 if (dateHeaderText.isNotEmpty()) {
                                     DateSeparatorPill(
@@ -1044,9 +942,11 @@ fun ChatScreen(
                                     replyingToMessage = targetMsg
                                 },
                                 onReplyClick = { targetReplyId ->
-                                    val rawTargetId = targetReplyId.removePrefix("STATUS_")
-                                    val foundStatus = partnerStatuses.find { it.id == targetReplyId || it.id == rawTargetId }
-                                        ?: myStatuses.find { it.id == targetReplyId || it.id == rawTargetId }
+                                    val foundStatus = ChatTool.resolveReplyToStatus(
+                                        replyToId = targetReplyId,
+                                        myStatuses = myStatuses,
+                                        partnerStatuses = partnerStatuses
+                                    )
 
                                     if (foundStatus != null) {
                                         viewingSingleStatus = foundStatus
@@ -1067,28 +967,13 @@ fun ChatScreen(
                                     coroutineScope.launch {
                                         val targetIndex = reversedMessages.indexOfFirst { it.id == targetId }
                                         if (targetIndex >= 0) {
-                                            val listItemIndex = targetIndex + 1
-                                            val visibleInfo = listState.layoutInfo.visibleItemsInfo.find { it.index == listItemIndex }
-                                            if (visibleInfo != null) {
-                                                val pickerTotalHeightPx = with(density) { (cachedKeyboardHeightDp + 48f).dp.roundToPx() }
-                                                val currentBottomInsetPx = maxOf(liveKeyboardHeightPx, navBarsBottom)
-                                                val deltaHeightPx = (pickerTotalHeightPx - currentBottomInsetPx).coerceAtLeast(0)
-
-                                                if (visibleInfo.offset < deltaHeightPx) {
-                                                    delay(50L)
-                                                    listState.animateScrollToItem(
-                                                        index = listItemIndex,
-                                                        scrollOffset = with(density) { 10.dp.roundToPx() }
-                                                    )
-                                                } else {
-                                                    delay(20L)
-                                                    val desiredOffset = (visibleInfo.offset - deltaHeightPx).coerceAtLeast(0)
-                                                    listState.scrollToItem(
-                                                        index = listItemIndex,
-                                                        scrollOffset = desiredOffset
-                                                    )
-                                                }
-                                            }
+                                            ChatTool.adjustScrollForReactionPicker(
+                                                listState = listState,
+                                                listItemIndex = targetIndex + 1,
+                                                pickerTotalHeightPx = with(density) { (cachedKeyboardHeightDp + 48f).dp.roundToPx() },
+                                                currentBottomInsetPx = maxOf(liveKeyboardHeightPx, navBarsBottom),
+                                                topPaddingPx = with(density) { 10.dp.roundToPx() }
+                                            )
                                         }
                                     }
                                 },
@@ -1173,15 +1058,7 @@ fun ChatScreen(
                                 exitSearchMode()
                             }
                             closeEmojiPickerImmediately()
-                            val cacheFolder = File(context.cacheDir, "camera_captures").apply {
-                                if (!exists()) mkdirs()
-                            }
-                            val photoFile = File(cacheFolder, "CAM_${System.currentTimeMillis()}.jpg")
-                            val uri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.provider",
-                                photoFile
-                            )
+                            val uri = ChatTool.createCameraCaptureUri(context)
                             tempCameraUriString = uri.toString()
                             cameraLauncher.launch(uri)
                         },
@@ -1319,36 +1196,15 @@ fun ChatScreen(
                             ChatEmojiPicker(
                                 heightDp = cachedKeyboardHeightDp,
                                 onEmojiClick = { emojiStr ->
-                                    val currentText = inputTextFieldValue.text
-                                    val selection = inputTextFieldValue.selection
-                                    val start = selection.min
-                                    val end = selection.max
-                                    val newText = currentText.replaceRange(start, end, emojiStr)
-                                    val newCursor = start + emojiStr.length
-                                    inputTextFieldValue = TextFieldValue(
-                                        text = newText,
-                                        selection = TextRange(newCursor)
+                                    inputTextFieldValue = ChatTool.insertEmojiAtSelection(
+                                        currentValue = inputTextFieldValue,
+                                        emojiStr = emojiStr
                                     )
                                 },
                                 onBackspaceClick = {
-                                    val currentText = inputTextFieldValue.text
-                                    val selection = inputTextFieldValue.selection
-                                    if (selection.min != selection.max) {
-                                        val newText = currentText.removeRange(selection.min, selection.max)
-                                        inputTextFieldValue = TextFieldValue(
-                                            text = newText,
-                                            selection = TextRange(selection.min)
-                                        )
-                                    } else if (selection.min > 0) {
-                                        val cursor = selection.min
-                                        val codePointBefore = Character.codePointBefore(currentText, cursor)
-                                        val charCount = Character.charCount(codePointBefore)
-                                        val newText = currentText.substring(0, cursor - charCount) + currentText.substring(cursor)
-                                        inputTextFieldValue = TextFieldValue(
-                                            text = newText,
-                                            selection = TextRange(cursor - charCount)
-                                        )
-                                    }
+                                    inputTextFieldValue = ChatTool.deletePreviousGraphemeOrSelection(
+                                        currentValue = inputTextFieldValue
+                                    )
                                 },
                                 onStickerClick = { stickerFile ->
                                     ChatEngine.setTyping(context, false)
@@ -1371,178 +1227,5 @@ fun ChatScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ScrollToBottomButton(
-    visible: Boolean,
-    unreadCount: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val buttonBgColor = if (isDarkTheme) Color(0xFF1F222B) else Color.White
-    val buttonBorderColor = if (isDarkTheme) {
-        Color.White.copy(alpha = 0.08f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-    }
-    val iconTint = if (isDarkTheme) {
-        Color.White.copy(alpha = 0.85f)
-    } else {
-        Color(0xFF1C1E26).copy(alpha = 0.82f)
-    }
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(animationSpec = tween(durationMillis = 150)) + scaleIn(
-            initialScale = 0.82f,
-            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
-            transformOrigin = TransformOrigin.Center
-        ),
-        exit = fadeOut(animationSpec = tween(durationMillis = 120)) + scaleOut(
-            targetScale = 0.82f,
-            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-            transformOrigin = TransformOrigin.Center
-        ),
-        modifier = modifier
-    ) {
-        Box(
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                modifier = Modifier
-                    .size(38.dp)
-                    .bounceClick(scaleDown = 0.90f) {
-                        onClick()
-                    },
-                shape = CircleShape,
-                color = buttonBgColor,
-                border = BorderStroke(width = 0.8.dp, color = buttonBorderColor),
-                shadowElevation = 3.dp
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = ScrollToBottomDoubleChevronIcon,
-                        contentDescription = "Scroll to bottom",
-                        tint = iconTint,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-            }
-
-            if (unreadCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(y = (-8).dp)
-                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                        .clip(CircleShape)
-                        .background(MomoPrimaryGradient)
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        lineHeight = 11.sp,
-                        style = TextStyle(
-                            platformStyle = PlatformTextStyle(includeFontPadding = false)
-                        )
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StickyDateHeaderOverlay(
-    dateText: String?,
-    modifier: Modifier = Modifier
-) {
-    var displayedText by remember { mutableStateOf("") }
-    if (!dateText.isNullOrEmpty()) {
-        displayedText = dateText
-    }
-
-    AnimatedVisibility(
-        visible = !dateText.isNullOrEmpty(),
-        enter = fadeIn(animationSpec = tween(150)),
-        exit = fadeOut(animationSpec = tween(150)),
-        modifier = modifier
-    ) {
-        DateSeparatorPill(
-            text = displayedText
-        )
-    }
-}
-
-@Composable
-private fun DateSeparatorPill(
-    text: String,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = DatePillBackgroundColor,
-            shadowElevation = 2.dp
-        ) {
-            Text(
-                text = text,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White.copy(alpha = 0.75f),
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.5.dp),
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    lineHeight = 14.sp
-                )
-            )
-        }
-    }
-}
-
-private fun isSameDay(t1: Long, t2: Long): Boolean {
-    if (t1 <= 0L || t2 <= 0L) return false
-    return try {
-        val d1 = Instant.ofEpochMilli(t1).atZone(ZoneId.systemDefault()).toLocalDate()
-        val d2 = Instant.ofEpochMilli(t2).atZone(ZoneId.systemDefault()).toLocalDate()
-        d1.isEqual(d2)
-    } catch (_: Exception) {
-        false
-    }
-}
-
-private fun formatChatDateHeader(timestamp: Long): String {
-    if (timestamp <= 0L) return ""
-    return try {
-        val msgDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
-        val today = LocalDate.now()
-        val daysDiff = ChronoUnit.DAYS.between(msgDate, today)
-
-        when {
-            msgDate.isEqual(today) -> "Today"
-            msgDate.isEqual(today.minusDays(1)) -> "Yesterday"
-            daysDiff in 2..6 -> {
-                val dayFormatter = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH)
-                msgDate.format(dayFormatter)
-            }
-            else -> {
-                val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
-                msgDate.format(dateFormatter)
-            }
-        }
-    } catch (_: Exception) {
-        ""
     }
 }
