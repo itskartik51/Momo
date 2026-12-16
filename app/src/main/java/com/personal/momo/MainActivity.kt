@@ -40,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -102,6 +101,16 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
 
         cleanOldUpdateApks(this)
 
@@ -189,10 +198,18 @@ class MainActivity : FragmentActivity() {
                     val themeBgColor = MaterialTheme.colorScheme.background
                     val isLightTheme = themeBgColor.luminance() > 0.5f
 
-                    LaunchedEffect(themeBgColor) {
+                    LaunchedEffect(themeBgColor, isLightTheme) {
                         @Suppress("DEPRECATION")
-                        window.statusBarColor = themeBgColor.toArgb()
-                        WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars = isLightTheme
+                        window.statusBarColor = android.graphics.Color.TRANSPARENT
+                        @Suppress("DEPRECATION")
+                        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            window.isNavigationBarContrastEnforced = false
+                            window.isStatusBarContrastEnforced = false
+                        }
+                        val controller = WindowCompat.getInsetsController(window, rootView)
+                        controller.isAppearanceLightStatusBars = isLightTheme
+                        controller.isAppearanceLightNavigationBars = isLightTheme
                     }
 
                     val requiredPermissions = remember {
