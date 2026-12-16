@@ -475,29 +475,19 @@ fun ChatScreen(
             val colorInt = bgColor.toArgb()
             window.setBackgroundDrawable(ColorDrawable(colorInt))
             window.decorView.setBackgroundColor(colorInt)
-            @Suppress("DEPRECATION")
-            window.statusBarColor = headerSurfaceColor.toArgb()
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = isLightHeader
         }
     }
 
     DisposableEffect(context, view) {
         val window = (context as? Activity)?.window
-        @Suppress("DEPRECATION")
-        val previousStatusBarColor = window?.statusBarColor
         val previousLightStatusBars = window?.let {
             WindowCompat.getInsetsController(it, view).isAppearanceLightStatusBars
         }
 
         onDispose {
-            if (window != null) {
-                if (previousStatusBarColor != null) {
-                    @Suppress("DEPRECATION")
-                    window.statusBarColor = previousStatusBarColor
-                }
-                if (previousLightStatusBars != null) {
-                    WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = previousLightStatusBars
-                }
+            if (window != null && previousLightStatusBars != null) {
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = previousLightStatusBars
             }
         }
     }
