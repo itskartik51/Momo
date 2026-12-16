@@ -91,6 +91,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
@@ -110,6 +111,8 @@ import androidx.core.view.OnApplyWindowInsetsListener
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -254,6 +257,7 @@ fun PrefStatusPlayer(
     val context = LocalContext.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val coroutineScope = rememberCoroutineScope()
@@ -279,6 +283,9 @@ fun PrefStatusPlayer(
     var videoDurationMs by remember(currentStatus.id) { mutableLongStateOf(0L) }
 
     var isUserPaused by remember { mutableStateOf(false) }
+    var isLifecyclePaused by remember {
+        mutableStateOf(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     var isMenuOpen by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
 
@@ -344,6 +351,28 @@ fun PrefStatusPlayer(
 
     val countedStatusIds = remember { mutableSetOf<String>() }
 
+    // Pause status playback & timers immediately when app goes to background or screen locks
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecyclePaused = false
+                }
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    isLifecyclePaused = true
+                    isUserPaused = false
+                    exoPlayer.pause()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     BackHandler {
         when {
             showDeleteConfirmDialog -> showDeleteConfirmDialog = false
@@ -388,7 +417,7 @@ fun PrefStatusPlayer(
     }
 
     val isReplying = isKeyboardOpen || isReplyFocused
-    val isPausedEffective = isUserPaused || isMenuOpen || showDeleteConfirmDialog || !isMediaDownloaded || isImmersiveCleanMode || isCaptionExpanded || isReplying
+    val isPausedEffective = isUserPaused || isLifecyclePaused || isMenuOpen || showDeleteConfirmDialog || !isMediaDownloaded || isImmersiveCleanMode || isCaptionExpanded || isReplying
     val isVideo = currentStatus.mediaType == 2
     val photoDurationMs = 10_000L
 
@@ -422,9 +451,13 @@ fun PrefStatusPlayer(
         }
     }
 
-    LaunchedEffect(isPausedEffective, isVideo) {
+    LaunchedEffect(isPausedEffective, isVideo, cachedLocalFile) {
         if (isVideo) {
-            exoPlayer.playWhenReady = !isPausedEffective
+            if (isPausedEffective) {
+                exoPlayer.pause()
+            } else if (cachedLocalFile != null && cachedLocalFile.exists()) {
+                exoPlayer.playWhenReady = true
+            }
         }
     }
 
@@ -482,6 +515,16 @@ fun PrefStatusPlayer(
                 Color.Black.copy(alpha = 0.42f),
                 Color.Black.copy(alpha = 0.14f),
                 Color.Transparent
+            )
+        )
+    }
+
+    val bottomViewShadowBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.28f),
+                Color.Black.copy(alpha = 0.58f)
             )
         )
     }
@@ -927,32 +970,6 @@ fun PrefStatusPlayer(
                             )
                         }
 
-                        if (isOwnStatus && currentStatus.viewCount > 0) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = EyeStatusIcon,
-                                    contentDescription = "Views",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = currentStatus.viewCount.toString(),
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    style = TextStyle(
-                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                    )
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-
                         Box {
                             Box(
                                 modifier = Modifier
@@ -1100,6 +1117,54 @@ fun PrefStatusPlayer(
                                             .padding(vertical = 2.dp)
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (isOwnStatus && currentStatus.viewCount > 0) {
+                    AnimatedVisibility(
+                        visible = !isImmersiveCleanMode,
+                        enter = fadeIn(animationSpec = tween(200)),
+                        exit = fadeOut(animationSpec = tween(200)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (currentStatus.caption.isBlank()) {
+                                        Modifier.background(bottomViewShadowBrush)
+                                    } else {
+                                        Modifier.background(Color.Black.copy(alpha = 0.70f))
+                                    }
+                                )
+                                .padding(
+                                    top = if (currentStatus.caption.isBlank()) 20.dp else 4.dp,
+                                    bottom = 14.dp
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = EyeStatusIcon,
+                                    contentDescription = "Views",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = currentStatus.viewCount.toString(),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    style = TextStyle(
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    )
+                                )
                             }
                         }
                     }
