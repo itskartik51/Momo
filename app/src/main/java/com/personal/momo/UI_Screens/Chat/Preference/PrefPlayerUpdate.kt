@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -77,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -97,6 +99,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -162,6 +165,36 @@ private val EyeStatusIcon: ImageVector by lazy {
     ).addPath(
         pathData = PathParser().parsePathString(
             "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val SaveBookmarkIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "SaveBookmark",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val DeleteTrashIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "DeleteTrash",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).build()
@@ -261,6 +294,7 @@ fun PrefStatusPlayer(
     var bottomOverlayPaddingPx by remember { mutableIntStateOf(0) }
     var navBarPaddingPx by remember { mutableIntStateOf(0) }
     var fullScreenHeightPx by remember { mutableIntStateOf(0) }
+    var dialogTopOffsetOnScreenPx by remember { mutableIntStateOf(0) }
 
     val composeImeBottom = WindowInsets.ime.getBottom(density)
     val composeNavBottom = WindowInsets.navigationBars.getBottom(density)
@@ -441,6 +475,17 @@ fun PrefStatusPlayer(
         (1f - (animatedDragOffsetY / 650f)).coerceIn(0.4f, 1f)
     }
 
+    val topHeaderShadowBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0.72f),
+                Color.Black.copy(alpha = 0.42f),
+                Color.Black.copy(alpha = 0.14f),
+                Color.Transparent
+            )
+        )
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -464,6 +509,10 @@ fun PrefStatusPlayer(
 
             dialogWindow?.let { win ->
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+                win.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
 
@@ -480,6 +529,10 @@ fun PrefStatusPlayer(
                 if (rootH > fullScreenHeightPx) {
                     fullScreenHeightPx = rootH
                 }
+
+                val loc = IntArray(2)
+                dialogView.getLocationOnScreen(loc)
+                dialogTopOffsetOnScreenPx = loc[1].coerceAtLeast(0)
 
                 val rDialog = Rect()
                 dialogDecorView.getWindowVisibleDisplayFrame(rDialog)
@@ -505,8 +558,6 @@ fun PrefStatusPlayer(
                     wasKeyboardOpen = true
                     isKeyboardOpen = true
 
-                    val loc = IntArray(2)
-                    dialogView.getLocationOnScreen(loc)
                     val dialogBottomOnScreen = loc[1] + dialogView.height
                     val visibleBottomOnScreen = when {
                         diffDialog > thresholdPx -> rDialog.bottom
@@ -654,9 +705,11 @@ fun PrefStatusPlayer(
                     }
                 }
         ) {
+            // Full-screen media centered at the exact physical screen center regardless of status bar / keyboard insets
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .offset { IntOffset(x = 0, y = -dialogTopOffsetOnScreenPx) }
                     .fillMaxWidth()
                     .wrapContentHeight(align = Alignment.Top, unbounded = true)
                     .height(lockedMediaHeightDp),
@@ -755,9 +808,9 @@ fun PrefStatusPlayer(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(topHeaderShadowBrush)
                         .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 18.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -876,25 +929,24 @@ fun PrefStatusPlayer(
 
                         if (isOwnStatus && currentStatus.viewCount > 0) {
                             Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color.White.copy(alpha = 0.15f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = EyeStatusIcon,
                                     contentDescription = "Views",
                                     tint = Color.White,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = currentStatus.viewCount.toString(),
-                                    fontSize = 12.5.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
+                                    color = Color.White,
+                                    style = TextStyle(
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    )
                                 )
                             }
 
@@ -922,12 +974,20 @@ fun PrefStatusPlayer(
                             DropdownMenu(
                                 expanded = isMenuOpen,
                                 onDismissRequest = { isMenuOpen = false },
-                                modifier = Modifier.widthIn(min = 105.dp, max = 135.dp),
+                                modifier = Modifier.widthIn(min = 128.dp, max = 160.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 containerColor = Color(0xFF222328),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
                             ) {
                                 DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = SaveBookmarkIcon,
+                                            contentDescription = "Save",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    },
                                     text = {
                                         Text(
                                             text = if (isSavedLocally) "Saved" else "Save",
@@ -937,7 +997,7 @@ fun PrefStatusPlayer(
                                         )
                                     },
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(38.dp),
+                                    modifier = Modifier.height(40.dp),
                                     onClick = {
                                         isMenuOpen = false
                                         if (!isSavedLocally) {
@@ -950,6 +1010,14 @@ fun PrefStatusPlayer(
 
                                 if (isOwnStatus) {
                                     DropdownMenuItem(
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = DeleteTrashIcon,
+                                                contentDescription = "Delete",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        },
                                         text = {
                                             Text(
                                                 text = "Delete",
@@ -959,7 +1027,7 @@ fun PrefStatusPlayer(
                                             )
                                         },
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(38.dp),
+                                        modifier = Modifier.height(40.dp),
                                         onClick = {
                                             isMenuOpen = false
                                             showDeleteConfirmDialog = true
