@@ -31,8 +31,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -287,6 +289,7 @@ fun ActiveCallScreen(
                 verticalArrangement = Arrangement.Top,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .statusBarsPadding()
                     .padding(top = 104.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -355,7 +358,8 @@ fun ActiveCallScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 42.dp, start = 16.dp, end = 16.dp)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, start = 16.dp, end = 16.dp)
             ) {
                 // Minimize to System PiP Button
                 Box(
@@ -498,6 +502,7 @@ fun ActiveCallScreen(
         ) {
             Surface(
                 modifier = Modifier
+                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 24.dp)
                     .fillMaxWidth(),
                 shape = RoundedCornerShape(32.dp),
