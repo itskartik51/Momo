@@ -3,6 +3,7 @@ package com.personal.momo.UI_Screens.Chat.Preference
 import android.app.Activity
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
@@ -298,6 +299,7 @@ fun PrefStatusPlayer(
     var showReplySentToast by remember { mutableStateOf(false) }
 
     var isKeyboardOpen by remember { mutableStateOf(false) }
+    var hasMeasuredDialogInsets by remember { mutableStateOf(false) }
     var bottomOverlayPaddingPx by remember { mutableIntStateOf(0) }
     var navBarPaddingPx by remember { mutableIntStateOf(0) }
     var fullScreenHeightPx by remember { mutableIntStateOf(0) }
@@ -309,14 +311,17 @@ fun PrefStatusPlayer(
     val effectiveBottomInsetDp = with(density) {
         val targetPx = if (isKeyboardOpen || composeImeBottom > 0) {
             maxOf(bottomOverlayPaddingPx, composeImeBottom)
+        } else if (hasMeasuredDialogInsets) {
+            bottomOverlayPaddingPx
         } else {
-            maxOf(bottomOverlayPaddingPx, composeNavBottom)
+            composeNavBottom
         }
         targetPx.toDp()
     }
 
     val fixedBottomToastPaddingDp = with(density) {
-        maxOf(navBarPaddingPx, composeNavBottom).toDp() + 28.dp
+        val navPx = if (hasMeasuredDialogInsets) navBarPaddingPx else composeNavBottom
+        navPx.toDp() + 28.dp
     }
 
     val lockedMediaHeightDp = with(density) {
@@ -556,6 +561,18 @@ fun PrefStatusPlayer(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                @Suppress("DEPRECATION")
+                win.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    win.isNavigationBarContrastEnforced = false
+                    win.isStatusBarContrastEnforced = false
+                }
+                WindowCompat.getInsetsController(win, win.decorView).apply {
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                }
                 win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
 
@@ -591,7 +608,18 @@ fun PrefStatusPlayer(
 
                 val imeInsetBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
                 val navInsetBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-                navBarPaddingPx = navInsetBottom
+
+                val dialogBottomOnScreen = if (dialogView.height > 0) loc[1] + dialogView.height else 0
+                val navOverlapPx = if (rootH > 0 && dialogBottomOnScreen > 0) {
+                    (dialogBottomOnScreen - (rootH - navInsetBottom)).coerceIn(0, navInsetBottom)
+                } else {
+                    navInsetBottom
+                }
+
+                if (rootH > 0 && dialogView.height > 0) {
+                    hasMeasuredDialogInsets = true
+                }
+                navBarPaddingPx = navOverlapPx
 
                 val frameDiff = maxOf(diffDialog, diffActivity)
                 val rawKeyboardHeight = maxOf(frameDiff, imeInsetBottom)
@@ -601,7 +629,6 @@ fun PrefStatusPlayer(
                     wasKeyboardOpen = true
                     isKeyboardOpen = true
 
-                    val dialogBottomOnScreen = loc[1] + dialogView.height
                     val visibleBottomOnScreen = when {
                         diffDialog > thresholdPx -> rDialog.bottom
                         diffActivity > thresholdPx -> rActivity.bottom
@@ -623,7 +650,7 @@ fun PrefStatusPlayer(
                     } else {
                         isKeyboardOpen = false
                     }
-                    bottomOverlayPaddingPx = navInsetBottom
+                    bottomOverlayPaddingPx = navOverlapPx
                 }
             }
 
@@ -1140,8 +1167,8 @@ fun PrefStatusPlayer(
                                     }
                                 )
                                 .padding(
-                                    top = if (currentStatus.caption.isBlank()) 20.dp else 4.dp,
-                                    bottom = 14.dp
+                                    top = if (currentStatus.caption.isBlank()) 14.dp else 2.dp,
+                                    bottom = 4.dp
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
