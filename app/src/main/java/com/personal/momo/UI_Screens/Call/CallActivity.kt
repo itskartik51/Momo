@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,7 @@ class CallActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         configureLockScreenVisibility()
         CacheManager.init(applicationContext)
         PrefNameManager.init(applicationContext)
@@ -108,13 +110,21 @@ class CallActivity : ComponentActivity() {
                     }
                 }
 
-                // Keep dark call status bar consistently without affecting MainActivity's theme
-                LaunchedEffect(Unit) {
+                // Keep transparent edge-to-edge dark call system bars consistently without affecting MainActivity's theme
+                SideEffect {
+                    WindowCompat.setDecorFitsSystemWindows(window, false)
                     @Suppress("DEPRECATION")
-                    window.statusBarColor = Color.parseColor("#121214")
+                    window.statusBarColor = Color.TRANSPARENT
                     @Suppress("DEPRECATION")
-                    window.navigationBarColor = Color.parseColor("#121214")
-                    WindowCompat.getInsetsController(window, rootView).isAppearanceLightStatusBars = false
+                    window.navigationBarColor = Color.TRANSPARENT
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        window.isNavigationBarContrastEnforced = false
+                        window.isStatusBarContrastEnforced = false
+                    }
+                    WindowCompat.getInsetsController(window, rootView).apply {
+                        isAppearanceLightStatusBars = false
+                        isAppearanceLightNavigationBars = false
+                    }
                 }
 
                 // Keep screen awake while ringing or in an active call
