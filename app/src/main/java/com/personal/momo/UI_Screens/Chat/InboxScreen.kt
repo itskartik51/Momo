@@ -108,6 +108,36 @@ private val InboxPendingClockIcon: ImageVector by lazy {
     ).build()
 }
 
+private val InboxPhotoCameraIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "InboxPhotoCameraIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val InboxVideoCameraIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "InboxVideoCameraIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
 private val InboxStickerIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "InboxStickerIcon",
@@ -317,18 +347,14 @@ fun InboxScreen(
     }
 
     val lastMsg = messages.lastOrNull()
-    val isLastMsgSticker = lastMsg?.mediaType == 3
+    val lastMsgMediaType = lastMsg?.mediaType ?: 0
     val lastMessageText = remember(lastMsg) {
-        if (lastMsg == null) {
-            "Tap to start chatting"
-        } else if (lastMsg.mediaType == 1) {
-            if (lastMsg.text.isNotBlank()) "胴 ${lastMsg.text}" else "胴 Photo"
-        } else if (lastMsg.mediaType == 2) {
-            if (lastMsg.text.isNotBlank()) "磁 ${lastMsg.text}" else "磁 Video"
-        } else if (lastMsg.mediaType == 3) {
-            "Sticker"
-        } else {
-            lastMsg.text.ifBlank { "Tap to start chatting" }
+        when {
+            lastMsg == null -> "Tap to start chatting"
+            lastMsg.mediaType == 1 -> lastMsg.text.ifBlank { "Photo" }
+            lastMsg.mediaType == 2 -> lastMsg.text.ifBlank { "Video" }
+            lastMsg.mediaType == 3 -> "Sticker"
+            else -> lastMsg.text.ifBlank { "Tap to start chatting" }
         }
     }
 
@@ -450,7 +476,7 @@ fun InboxScreen(
                 avatarUrl = effectiveAvatarUrl,
                 partnerStatuses = partnerStatuses,
                 lastMessage = lastMessageText,
-                isStickerLastMessage = isLastMsgSticker,
+                lastMessageMediaType = lastMsgMediaType,
                 timestamp = lastTimestamp,
                 isOutgoing = isOutgoing,
                 deliveryStatus = deliveryStatus,
@@ -682,7 +708,7 @@ private fun InboxChatRow(
     avatarUrl: String?,
     partnerStatuses: List<StatusItem>,
     lastMessage: String,
-    isStickerLastMessage: Boolean = false,
+    lastMessageMediaType: Int = 0,
     timestamp: Long,
     isOutgoing: Boolean,
     deliveryStatus: Int,
@@ -802,14 +828,34 @@ private fun InboxChatRow(
                             Spacer(modifier = Modifier.width(5.dp))
                         }
 
-                        if (isStickerLastMessage) {
-                            Icon(
-                                imageVector = InboxStickerIcon,
-                                contentDescription = "Sticker",
-                                tint = subtitleColor,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
+                        when (lastMessageMediaType) {
+                            1 -> {
+                                Icon(
+                                    imageVector = InboxPhotoCameraIcon,
+                                    contentDescription = "Photo",
+                                    tint = subtitleColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.5.dp))
+                            }
+                            2 -> {
+                                Icon(
+                                    imageVector = InboxVideoCameraIcon,
+                                    contentDescription = "Video",
+                                    tint = subtitleColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.5.dp))
+                            }
+                            3 -> {
+                                Icon(
+                                    imageVector = InboxStickerIcon,
+                                    contentDescription = "Sticker",
+                                    tint = subtitleColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.5.dp))
+                            }
                         }
 
                         EmojiText(
