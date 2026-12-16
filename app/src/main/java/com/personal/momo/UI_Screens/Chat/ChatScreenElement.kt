@@ -92,6 +92,51 @@ private val QuotePlayIcon: ImageVector by lazy {
     ).build()
 }
 
+private val QuoteCameraIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "QuoteCameraIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val QuoteVideoIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "QuoteVideoIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val QuoteStickerIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "QuoteStickerIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M18.5 3h-13C4.12 3 3 4.12 3 5.5v13C3 19.88 4.12 21 5.5 21H14l7-7V5.5C21 4.12 19.88 3 18.5 3zM9 9.5c.83 0 1.5.67 1.5 1.5s-.67 1.5-1.5 1.5-1.5-.67-1.5-1.5.67-1.5 1.5-1.5zm3 6.5c-1.84 0-3.41-1.08-4.13-2.64h8.26c-.72 1.56-2.29 2.64-4.13 2.64zm3-3.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-1.5 6.75V15c0-.83.67-1.5 1.5-1.5h4.25L13.5 19.25z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
 internal val CloseReactionIcon: ImageVector by lazy {
     ImageVector.Builder(
         name = "CloseReaction",
@@ -115,13 +160,11 @@ private val WhatsAppDoubleTickIcon: ImageVector by lazy {
         viewportWidth = 31.6f,
         viewportHeight = 24f
     ).addPath(
-        // Front complete checkmark (exact same stroke & angle as single tick)
         pathData = PathParser().parsePathString(
             "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).addPath(
-        // Back checkmark with transparent WhatsApp-style cutout gap
         pathData = PathParser().parsePathString(
             "M15.52 15.09L16.6 16.17 27.19 5.59 28.6 7 16.6 19 14.1 16.5z"
         ).toNodes(),
@@ -242,9 +285,9 @@ internal fun ReactionDetailsBottomSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .bounceClick(scaleDown = 0.97f) {
-                            onRemoveMyReaction()
-                            onDismiss()
-                        }
+                                onRemoveMyReaction()
+                                onDismiss()
+                            }
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -366,9 +409,10 @@ internal fun QuotedReplySnippet(
     val senderTitle = if (isReplyFromMe) "You" else partnerDisplayName
 
     val isMedia = replyMessage.mediaType > 0
-    val previewText = when {
-        replyMessage.mediaType == 1 -> if (replyMessage.text.isNotBlank()) "胴 ${replyMessage.text}" else "胴 Photo"
-        replyMessage.mediaType == 2 -> if (replyMessage.text.isNotBlank()) "磁 ${replyMessage.text}" else "磁 Video"
+    val previewText = when (replyMessage.mediaType) {
+        1 -> replyMessage.text.ifBlank { "Photo" }
+        2 -> replyMessage.text.ifBlank { "Video" }
+        3 -> "Sticker"
         else -> replyMessage.text.ifBlank { "Message" }
     }
 
@@ -451,17 +495,51 @@ internal fun QuotedReplySnippet(
 
             Spacer(modifier = Modifier.height(2.5.dp))
 
-            Text(
-                text = previewText,
-                fontSize = 13.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                color = previewTextColor,
-                lineHeight = 17.sp,
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when (replyMessage.mediaType) {
+                    1 -> {
+                        Icon(
+                            imageVector = QuoteCameraIcon,
+                            contentDescription = "Photo",
+                            tint = previewTextColor,
+                            modifier = Modifier.size(14.5.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    2 -> {
+                        Icon(
+                            imageVector = QuoteVideoIcon,
+                            contentDescription = "Video",
+                            tint = previewTextColor,
+                            modifier = Modifier.size(14.5.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    3 -> {
+                        Icon(
+                            imageVector = QuoteStickerIcon,
+                            contentDescription = "Sticker",
+                            tint = previewTextColor,
+                            modifier = Modifier.size(14.5.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                }
+
+                Text(
+                    text = previewText,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = previewTextColor,
+                    lineHeight = 17.sp,
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
                 )
-            )
+            }
         }
 
         if (isMedia) {
