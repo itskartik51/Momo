@@ -112,6 +112,28 @@ object StatusEngine {
         }
     }
 
+    private fun cleanupExpiredCacheFiles(context: Context) {
+        try {
+            val baseMomoDir = MomoStorage.getMomoDir(context)
+            val cacheDir = File(baseMomoDir, "Media/Updates/.cache")
+            if (!cacheDir.exists() || !cacheDir.isDirectory) return
+
+            val now = System.currentTimeMillis()
+            val files = cacheDir.listFiles() ?: return
+            for (file in files) {
+                if (!file.isFile) continue
+                val ageMs = now - file.lastModified()
+                if (file.name.endsWith(".tmp")) {
+                    if (ageMs >= 60 * 60 * 1000L) {
+                        runCatching { file.delete() }
+                    }
+                } else if (ageMs >= STATUS_EXPIRY_MILLIS) {
+                    runCatching { file.delete() }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     fun startListening(context: Context) {
         // [COMPANION] Guest mode never connects to Firebase or caches status media
         if (CompanionSessionStore.isGuestMode) return
@@ -119,6 +141,10 @@ object StatusEngine {
         isListening = true
 
         val appContext = context.applicationContext
+        scope.launch {
+            cleanupExpiredCacheFiles(appContext)
+        }
+
         val currentUserId = CacheManager.getAppUserId(appContext)
         val isMomo = currentUserId.equals("Momo", ignoreCase = true)
         val myCode = if (isMomo) 2 else 1
