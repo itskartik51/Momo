@@ -213,9 +213,10 @@ fun ChatScreen(
         }
     }
 
-    val showScrollToBottomButton by remember {
+    val hasDisplayItems = reversedDisplayItems.isNotEmpty()
+    val showScrollToBottomButton by remember(listState, hasDisplayItems) {
         derivedStateOf {
-            reversedDisplayItems.isNotEmpty() && listState.firstVisibleItemIndex >= 2
+            hasDisplayItems && listState.firstVisibleItemIndex >= 2
         }
     }
 
@@ -999,10 +1000,7 @@ fun ChatScreen(
                                 .fillMaxWidth()
                                 .animateItem(
                                     fadeInSpec = null,
-                                    placementSpec = tween(
-                                        durationMillis = 190,
-                                        easing = FastOutSlowInEasing
-                                    ),
+                                    placementSpec = null,
                                     fadeOutSpec = tween(
                                         durationMillis = 150,
                                         easing = FastOutSlowInEasing
