@@ -247,7 +247,7 @@ fun ChatScreen(
     var chatViewportBottomInWindow by remember { mutableFloatStateOf(0f) }
 
     var reactingMessageId by rememberSaveable { mutableStateOf<String?>(null) }
-    var viewingReactionsMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var viewingReactionsMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var showScheduledMessagesDialog by rememberSaveable { mutableStateOf(false) }
 
     var isSearchMode by rememberSaveable { mutableStateOf(false) }
@@ -281,6 +281,15 @@ fun ChatScreen(
 
     val imeBottom = WindowInsets.ime.getBottom(density)
     val navBarsBottom = WindowInsets.navigationBars.getBottom(density)
+
+    val liveViewingMessage = viewingReactionsMessageId?.let { messageMap[it] }
+
+    LaunchedEffect(viewingReactionsMessageId, liveViewingMessage?.reactions?.isNotEmpty()) {
+        val targetId = viewingReactionsMessageId
+        if (targetId != null && (liveViewingMessage == null || liveViewingMessage.reactions.isEmpty())) {
+            viewingReactionsMessageId = null
+        }
+    }
 
     // Auto-dismiss floating reaction capsule on first pixel of chat scroll
     LaunchedEffect(capsuleMessageId) {
@@ -341,8 +350,8 @@ fun ChatScreen(
         if (reactingMessageId != null) {
             reactingMessageId = null
         }
-        if (viewingReactionsMessage != null) {
-            viewingReactionsMessage = null
+        if (viewingReactionsMessageId != null) {
+            viewingReactionsMessageId = null
         }
         if (isEmojiPickerOpen) {
             closeEmojiPickerImmediately()
@@ -367,6 +376,9 @@ fun ChatScreen(
         }
         if (reactingMessageId in deletedIds) {
             reactingMessageId = null
+        }
+        if (viewingReactionsMessageId in deletedIds) {
+            viewingReactionsMessageId = null
         }
         if (replyingToMessage?.id in deletedIds) {
             replyingToMessage = null
@@ -432,6 +444,7 @@ fun ChatScreen(
             selectedMessageIds = emptySet()
             capsuleMessageId = null
             reactingMessageId = null
+            viewingReactionsMessageId = null
             closeEmojiPickerImmediately()
             isSearchMode = true
             searchQuery = ""
@@ -596,8 +609,8 @@ fun ChatScreen(
             showScheduledMessagesDialog -> {
                 showScheduledMessagesDialog = false
             }
-            viewingReactionsMessage != null -> {
-                viewingReactionsMessage = null
+            viewingReactionsMessageId != null -> {
+                viewingReactionsMessageId = null
             }
             capsuleMessageId != null -> {
                 capsuleMessageId = null
@@ -724,22 +737,6 @@ fun ChatScreen(
                 }
             } else null,
             onDismiss = { viewingSingleStatus = null }
-        )
-    }
-
-    if (viewingReactionsMessage != null) {
-        ReactionDetailsBottomSheet(
-            message = viewingReactionsMessage!!,
-            myCode = myCode,
-            partnerDisplayName = partnerDisplayName,
-            myAvatarUrl = myAvatarUrl,
-            partnerAvatarUrl = effectiveAvatarUrl,
-            onRemoveMyReaction = {
-                val targetId = viewingReactionsMessage!!.id
-                ChatEngine.setReaction(context, targetId, "")
-                ReactionFrequencyHelper.removeReaction(context, targetId)
-            },
-            onDismiss = { viewingReactionsMessage = null }
         )
     }
 
@@ -1094,6 +1091,7 @@ fun ChatScreen(
                                             exitSearchMode()
                                         }
                                         reactingMessageId = null
+                                        viewingReactionsMessageId = null
                                         closeEmojiPickerImmediately()
                                         capsuleTapWindowOffset = tapWindowOffset
                                         capsuleMessageId = targetId
@@ -1104,7 +1102,7 @@ fun ChatScreen(
                                         toggleSelection(targetMsg.id)
                                     } else {
                                         capsuleMessageId = null
-                                        viewingReactionsMessage = targetMsg
+                                        viewingReactionsMessageId = targetMsg.id
                                     }
                                 }
                             )
@@ -1414,5 +1412,19 @@ fun ChatScreen(
                 }
             )
         }
+
+        ReactionDetailsBottomSheet(
+            visible = liveViewingMessage != null && liveViewingMessage.reactions.isNotEmpty(),
+            message = liveViewingMessage,
+            myCode = myCode,
+            partnerDisplayName = partnerDisplayName,
+            myAvatarUrl = myAvatarUrl,
+            partnerAvatarUrl = effectiveAvatarUrl,
+            onRemoveMyReaction = { targetId ->
+                ChatEngine.setReaction(context, targetId, "")
+                ReactionFrequencyHelper.removeReaction(context, targetId)
+            },
+            onDismiss = { viewingReactionsMessageId = null }
+        )
     }
 }
