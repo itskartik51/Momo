@@ -1,14 +1,5 @@
 package com.personal.momo.UI_Screens.Chat
 
-import android.graphics.Color as AndroidColor
-import android.graphics.drawable.ColorDrawable
-import android.net.Uri
-import android.os.Build
-import android.view.ViewGroup
-import android.view.WindowManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -48,13 +39,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,17 +54,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.personal.momo.Cache.CacheManager
 import com.personal.momo.UI_Screens.Chat.Preference.ChatPreferenceMenuAction
@@ -202,7 +186,9 @@ private val InboxDoubleTickIcon: ImageVector by lazy {
 
 @Composable
 fun InboxScreen(
-    onChatClick: () -> Unit = {}
+    onChatClick: () -> Unit = {},
+    isUploadingStatus: Boolean = false,
+    onPickStatusMedia: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val currentUserId by CacheManager.appUserIdFlow.collectAsState()
@@ -233,25 +219,10 @@ fun InboxScreen(
 
     var viewingMyStatus by remember { mutableStateOf(false) }
     var viewingPartnerStatus by remember { mutableStateOf(false) }
-    var isUploadingStatus by remember { mutableStateOf(false) }
     var isAddRevealed by remember { mutableStateOf(false) }
-
-    var pendingStatusMediaUriString by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingStatusMediaType by rememberSaveable { mutableIntStateOf(1) }
 
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var toastTriggerKey by remember { mutableIntStateOf(0) }
-
-    val statusMediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val mimeType = context.contentResolver.getType(uri).orEmpty()
-            val isVideo = mimeType.startsWith("video", ignoreCase = true)
-            pendingStatusMediaType = if (isVideo) 2 else 1
-            pendingStatusMediaUriString = uri.toString()
-        }
-    }
 
     LaunchedEffect(Unit) {
         ChatEngine.startEngine(context)
@@ -353,90 +324,6 @@ fun InboxScreen(
             },
             onDismiss = { viewingPartnerStatus = false }
         )
-    }
-
-    val statusPreviewUriString = pendingStatusMediaUriString
-    if (statusPreviewUriString != null) {
-        Dialog(
-            onDismissRequest = {
-                pendingStatusMediaUriString = null
-            },
-            properties = DialogProperties(
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false,
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            val dialogView = LocalView.current
-            SideEffect {
-                var currentParent = dialogView.parent
-                var dialogWindow = (dialogView as? DialogWindowProvider)?.window
-                while (dialogWindow == null && currentParent != null) {
-                    if (currentParent is DialogWindowProvider) {
-                        dialogWindow = currentParent.window
-                        break
-                    }
-                    currentParent = currentParent.parent
-                }
-                if (dialogWindow != null) {
-                    WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
-                    dialogWindow.setLayout(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    dialogWindow.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
-                    dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
-                    dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
-                    dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-                    @Suppress("DEPRECATION")
-                    dialogWindow.statusBarColor = AndroidColor.TRANSPARENT
-                    @Suppress("DEPRECATION")
-                    dialogWindow.navigationBarColor = AndroidColor.TRANSPARENT
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        dialogWindow.isNavigationBarContrastEnforced = false
-                        dialogWindow.isStatusBarContrastEnforced = false
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        val attrs = dialogWindow.attributes
-                        if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
-                            attrs.layoutInDisplayCutoutMode =
-                                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                            dialogWindow.attributes = attrs
-                        }
-                    }
-                    dialogWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-                    val controller = WindowCompat.getInsetsController(dialogWindow, dialogView)
-                    controller.isAppearanceLightStatusBars = false
-                    controller.isAppearanceLightNavigationBars = false
-                }
-            }
-
-            ChatMediaPreview(
-                mediaUri = Uri.parse(statusPreviewUriString),
-                mediaType = pendingStatusMediaType,
-                initialCaption = "",
-                onBackToGallery = {
-                    pendingStatusMediaUriString = null
-                    statusMediaPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                    )
-                },
-                onSend = { caption ->
-                    val uri = Uri.parse(statusPreviewUriString)
-                    val isVideo = pendingStatusMediaType == 2
-                    pendingStatusMediaUriString = null
-                    StatusEngine.uploadStatus(
-                        context = context,
-                        mediaUri = uri,
-                        isVideo = isVideo,
-                        caption = caption.trim(),
-                        onProgress = { isUploadingStatus = it },
-                        onComplete = { isUploadingStatus = false }
-                    )
-                }
-            )
-        }
     }
 
     val lastMsg = messages.lastOrNull()
@@ -547,9 +434,7 @@ fun InboxScreen(
                 onRevealChange = { isAddRevealed = it },
                 onAddClick = {
                     isAddRevealed = false
-                    statusMediaPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                    )
+                    onPickStatusMedia()
                 },
                 onViewStatus = { viewingMyStatus = true }
             )
