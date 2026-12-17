@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +47,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
@@ -56,7 +54,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -68,7 +65,6 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import com.personal.momo.UI_Screens.Chat.Media.MediaCompressor
 import com.personal.momo.UI_Screens.Chat.Preference.PrefPlayer
-import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
 import java.io.File
@@ -291,7 +287,6 @@ internal fun MediaBubbleMessageContent(
     onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
-    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val hasReply = replyToMessage != null
     val hasCaption = message.text.isNotBlank()
 
@@ -620,61 +615,25 @@ internal fun MediaBubbleMessageContent(
         }
 
         if (hasCaption) {
-            val highlightedCaption = remember(message.text, searchQuery, isOutgoing, isDarkTheme) {
-                PrefSearchManager.applySearchHighlight(
-                    baseText = AnnotatedString(message.text),
-                    query = searchQuery,
-                    isOutgoing = isOutgoing,
-                    isDarkTheme = isDarkTheme
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 11.dp, end = 11.dp, top = 5.dp, bottom = 7.dp)
-            ) {
-                Text(
-                    text = highlightedCaption,
-                    fontSize = 16.sp,
-                    color = if (isOutgoing) Color.White else MaterialTheme.colorScheme.onSurface,
-                    lineHeight = 21.5.sp,
-                    style = TextStyle(
-                        platformStyle = PlatformTextStyle(includeFontPadding = false)
-                    )
-                )
-
-                if (isLastInGroup) {
-                    Spacer(modifier = Modifier.height(3.5.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = formattedTime,
-                                fontSize = 11.5.sp,
-                                color = if (isOutgoing)
-                                    Color.White.copy(alpha = 0.82f)
-                                else
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                style = TextStyle(
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                )
-                            )
-
-                            if (isOutgoing) {
-                                BubbleStatusTicks(status = message.status)
-                            }
-                        }
-                    }
-                }
-            }
+            SmartMessageContentLayout(
+                message = message,
+                isOutgoing = isOutgoing,
+                isSelectionMode = isSelectionMode,
+                searchQuery = searchQuery,
+                isLastInGroup = isLastInGroup,
+                formattedTime = formattedTime,
+                onToggleSelect = onToggleSelect,
+                onDoubleTapReact = onDoubleTapReact,
+                modifier = Modifier.fillMaxWidth(),
+                padStart = 11.dp,
+                padEnd = 11.dp,
+                padTop = 5.dp,
+                padBottom = 7.dp,
+                timePadEnd = 11.dp,
+                timePadBottom = 5.5.dp,
+                horizontalGap = 8.dp,
+                fillMaxWidth = true
+            )
         }
     }
 }
