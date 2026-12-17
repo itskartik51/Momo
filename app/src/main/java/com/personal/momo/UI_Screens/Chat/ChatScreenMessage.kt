@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -73,6 +74,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -326,7 +329,7 @@ internal fun MessageBubbleRow(
     onToggleSelect: (String) -> Unit,
     onSwipeToReply: (ChatMessage) -> Unit,
     onReplyClick: (String) -> Unit,
-    onDoubleTapReact: (String) -> Unit = {},
+    onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> },
     onReactionBadgeClick: (ChatMessage) -> Unit = {}
 ) {
     val density = LocalDensity.current
@@ -336,6 +339,8 @@ internal fun MessageBubbleRow(
     val currentOnSwipeToReply by rememberUpdatedState(onSwipeToReply)
     val currentOnDoubleTapReact by rememberUpdatedState(onDoubleTapReact)
     val currentOnReactionBadgeClick by rememberUpdatedState(onReactionBadgeClick)
+
+    var rowCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val triggerThresholdPx = with(density) { 45.dp.toPx() }
     val entrySlideOffsetPx = with(density) { 10.dp.toPx() }
@@ -426,6 +431,7 @@ internal fun MessageBubbleRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(rowBackgroundColor)
+            .onGloballyPositioned { rowCoords = it }
             .pointerInput(message.id, isSelectionMode) {
                 if (isSelectionMode) return@pointerInput
                 awaitEachGesture {
@@ -506,7 +512,10 @@ internal fun MessageBubbleRow(
                         }
                     },
                     onDoubleTap = if (!isSelectionMode) {
-                        { currentOnDoubleTapReact(message.id) }
+                        { tapOffset ->
+                            val windowOffset = rowCoords?.localToWindow(tapOffset) ?: tapOffset
+                            currentOnDoubleTapReact(message.id, windowOffset)
+                        }
                     } else {
                         null
                     }
@@ -619,6 +628,7 @@ internal fun MessageBubbleRow(
 
                     if (hasReactions) {
                         ReactionBadge(
+                            messageId = message.id,
                             reactions = message.reactions,
                             isOutgoing = isOutgoing,
                             isFirstInSenderGroup = isFirstInSenderGroup,
@@ -721,6 +731,7 @@ internal fun MessageBubbleRow(
 
                     if (hasReactions) {
                         ReactionBadge(
+                            messageId = message.id,
                             reactions = message.reactions,
                             isOutgoing = isOutgoing,
                             isFirstInSenderGroup = isFirstInSenderGroup,
@@ -755,6 +766,7 @@ internal fun MessageBubbleRow(
 
 @Composable
 private fun ReactionBadge(
+    messageId: String,
     reactions: Map<Int, String>,
     isOutgoing: Boolean,
     isFirstInSenderGroup: Boolean,
@@ -764,6 +776,25 @@ private fun ReactionBadge(
     val distinctEmojis = remember(emojis) { emojis.distinct() }
     val isSingle = emojis.size == 1
     val isLightBg = MaterialTheme.colorScheme.background.luminance() > 0.5f
+
+    var previousReactions by remember(messageId) { mutableStateOf(reactions) }
+    val popScale = remember(messageId) { Animatable(1f) }
+
+    LaunchedEffect(reactions) {
+        if (reactions != previousReactions) {
+            previousReactions = reactions
+            if (reactions.isNotEmpty()) {
+                popScale.snapTo(0.62f)
+                popScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.55f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                )
+            }
+        }
+    }
 
     val badgeBgColor = if (isOutgoing) {
         Color(0xFF38101E)
@@ -779,9 +810,14 @@ private fun ReactionBadge(
         Color(0xFF0D0E15)
     }
 
+    val animatedModifier = modifier.graphicsLayer {
+        scaleX = popScale.value
+        scaleY = popScale.value
+    }
+
     if (isSingle) {
         Box(
-            modifier = modifier
+            modifier = animatedModifier
                 .size(24.dp)
                 .clip(CircleShape)
                 .background(badgeBgColor)
@@ -815,7 +851,7 @@ private fun ReactionBadge(
                 color = cutoutBorderColor
             ),
             shadowElevation = 1.dp,
-            modifier = modifier
+            modifier = animatedModifier
         ) {
             Text(
                 text = badgeText,
@@ -992,7 +1028,7 @@ private fun BubbleMessageContent(
     partnerDisplayName: String,
     onToggleSelect: (String) -> Unit = {},
     onReplyClick: (String) -> Unit,
-    onDoubleTapReact: (String) -> Unit = {}
+    onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -1000,6 +1036,7 @@ private fun BubbleMessageContent(
     val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
     val currentOnDoubleTapReact by rememberUpdatedState(onDoubleTapReact)
 
+    var textCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var textLayoutResult by remember(message.id, message.text, searchQuery) {
         mutableStateOf<TextLayoutResult?>(null)
     }
@@ -1103,48 +1140,53 @@ private fun BubbleMessageContent(
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 ),
-                modifier = Modifier.pointerInput(message.id, annotatedMessageText, isSelectionMode) {
-                    detectChatTapGestures(
-                        isSelectionMode = isSelectionMode,
-                        onLongPress = {
-                            currentOnToggleSelect(message.id)
-                        },
-                        onDoubleTap = if (!isSelectionMode) {
-                            { currentOnDoubleTapReact(message.id) }
-                        } else {
-                            null
-                        },
-                        onTap = { tapOffset ->
-                            if (isSelectionMode) {
+                modifier = Modifier
+                    .onGloballyPositioned { textCoords = it }
+                    .pointerInput(message.id, annotatedMessageText, isSelectionMode) {
+                        detectChatTapGestures(
+                            isSelectionMode = isSelectionMode,
+                            onLongPress = {
                                 currentOnToggleSelect(message.id)
+                            },
+                            onDoubleTap = if (!isSelectionMode) {
+                                { tapOffset ->
+                                    val windowOffset = textCoords?.localToWindow(tapOffset) ?: tapOffset
+                                    currentOnDoubleTapReact(message.id, windowOffset)
+                                }
                             } else {
-                                val layout = textLayoutResult
-                                if (layout != null) {
-                                    val charOffset = layout.getOffsetForPosition(tapOffset)
+                                null
+                            },
+                            onTap = { tapOffset ->
+                                if (isSelectionMode) {
+                                    currentOnToggleSelect(message.id)
+                                } else {
+                                    val layout = textLayoutResult
+                                    if (layout != null) {
+                                        val charOffset = layout.getOffsetForPosition(tapOffset)
 
-                                    val urlHit = annotatedMessageText
-                                        .getStringAnnotations(tag = TAG_URL, start = charOffset, end = charOffset)
-                                        .firstOrNull()
-                                    val mobileHit = annotatedMessageText
-                                        .getStringAnnotations(tag = TAG_MOBILE, start = charOffset, end = charOffset)
-                                        .firstOrNull()
-                                    val plainNumberHit = annotatedMessageText
-                                        .getStringAnnotations(tag = TAG_NUMBER, start = charOffset, end = charOffset)
-                                        .firstOrNull()
+                                        val urlHit = annotatedMessageText
+                                            .getStringAnnotations(tag = TAG_URL, start = charOffset, end = charOffset)
+                                            .firstOrNull()
+                                        val mobileHit = annotatedMessageText
+                                            .getStringAnnotations(tag = TAG_MOBILE, start = charOffset, end = charOffset)
+                                            .firstOrNull()
+                                        val plainNumberHit = annotatedMessageText
+                                            .getStringAnnotations(tag = TAG_NUMBER, start = charOffset, end = charOffset)
+                                            .firstOrNull()
 
-                                    if (urlHit != null) {
-                                        openExternalUrl(context, urlHit.item)
-                                    } else if (mobileHit != null) {
-                                        copyTextSilently(context, mobileHit.item)
-                                        openPhoneDialer(context, mobileHit.item)
-                                    } else if (plainNumberHit != null) {
-                                        copyTextWithFeedback(context, plainNumberHit.item)
+                                        if (urlHit != null) {
+                                            openExternalUrl(context, urlHit.item)
+                                        } else if (mobileHit != null) {
+                                            copyTextSilently(context, mobileHit.item)
+                                            openPhoneDialer(context, mobileHit.item)
+                                        } else if (plainNumberHit != null) {
+                                            copyTextWithFeedback(context, plainNumberHit.item)
+                                        }
                                     }
                                 }
                             }
-                        }
-                    )
-                },
+                        )
+                    },
                 onTextLayout = { textLayoutResult = it }
             )
 
