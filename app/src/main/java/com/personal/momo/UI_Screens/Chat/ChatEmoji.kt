@@ -936,7 +936,7 @@ private fun requestAllFilesAccess(context: Context) {
 fun ChatEmojiPicker(
     heightDp: Float,
     onEmojiClick: (String) -> Unit,
-    onBackspaceClick: () -> Unit,
+    onBackspaceClick: (() -> Unit)? = null,
     onStickerClick: ((File) -> Unit)? = null,
     recordToTypingRecents: Boolean = (onStickerClick != null)
 ) {
@@ -1112,22 +1112,24 @@ fun ChatEmojiPicker(
             }
 
             if (pagerState.currentPage == 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .bounceClick(scaleDown = 0.88f) {
-                            onBackspaceClick()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = EmojiBackspaceIcon,
-                        contentDescription = "Backspace",
-                        tint = iconActiveTint.copy(alpha = 0.88f),
-                        modifier = Modifier.size(21.dp)
-                    )
+                onBackspaceClick?.let { backspaceAction ->
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .bounceClick(scaleDown = 0.88f) {
+                                backspaceAction()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = EmojiBackspaceIcon,
+                            contentDescription = "Backspace",
+                            tint = iconActiveTint.copy(alpha = 0.88f),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
                 }
             }
         }
