@@ -7,9 +7,19 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +31,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -31,10 +43,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -49,14 +63,25 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -64,6 +89,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,9 +99,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 object KeyboardHeightHelper {
     private const val PREFS_NAME = "momo_keyboard_prefs"
@@ -119,6 +148,125 @@ object RecentEmojiHelper {
     }
 }
 
+object ReactionFrequencyHelper {
+    private const val PREFS_NAME = "momo_reaction_frequency"
+    private const val KEY_HISTORY = "last_50_reactions_history"
+    private const val MAX_HISTORY = 50
+    private const val ENTRY_SEPARATOR = "\u001F"
+    private const val PAIR_SEPARATOR = "\u001E"
+
+    private val FIXED_CAPSULE_EMOJIS = listOf("❤️", "😘", "👍", "😎")
+    private val BACKUP_CAPSULE_EMOJIS = listOf("😂", "😮", "😢", "🙏", "🔥", "😍", "👏", "🥰")
+
+    private fun normalizeEmoji(emoji: String): String {
+        return emoji.trim().replace("\uFE0F", "")
+    }
+
+    fun emojisMatch(first: String?, second: String?): Boolean {
+        if (first.isNullOrBlank() || second.isNullOrBlank()) return false
+        return first.trim() == second.trim() || normalizeEmoji(first) == normalizeEmoji(second)
+    }
+
+    private fun loadHistory(context: Context): MutableList<Pair<String, String>> {
+        return try {
+            val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = sp.getString(KEY_HISTORY, "") ?: ""
+            if (raw.isBlank()) return mutableListOf()
+            raw.split(ENTRY_SEPARATOR)
+                .mapNotNull { entry ->
+                    val parts = entry.split(PAIR_SEPARATOR)
+                    if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                        parts[0] to parts[1]
+                    } else null
+                }
+                .toMutableList()
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    private fun saveHistory(context: Context, history: List<Pair<String, String>>) {
+        try {
+            val trimmed = history.takeLast(MAX_HISTORY)
+            val encoded = trimmed.joinToString(ENTRY_SEPARATOR) { (msgId, emoji) ->
+                val safeId = msgId.replace(ENTRY_SEPARATOR, "").replace(PAIR_SEPARATOR, "")
+                val safeEmoji = emoji.replace(ENTRY_SEPARATOR, "").replace(PAIR_SEPARATOR, "")
+                "$safeId$PAIR_SEPARATOR$safeEmoji"
+            }
+            val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            sp.edit().putString(KEY_HISTORY, encoded).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun recordReaction(context: Context, messageId: String, emojiStr: String) {
+        if (messageId.isBlank() || emojiStr.isBlank()) return
+        val history = loadHistory(context)
+        history.removeAll { it.first == messageId }
+        history.add(messageId to emojiStr)
+        saveHistory(context, history)
+    }
+
+    fun removeReaction(context: Context, messageId: String) {
+        if (messageId.isBlank()) return
+        val history = loadHistory(context)
+        val removed = history.removeAll { it.first == messageId }
+        if (removed) {
+            saveHistory(context, history)
+        }
+    }
+
+    fun getFrequentEmojis(context: Context): List<String> {
+        val history = loadHistory(context)
+        if (history.isEmpty()) return emptyList()
+
+        val counts = HashMap<String, Int>()
+        val lastSeenIndex = HashMap<String, Int>()
+        val displayForm = HashMap<String, String>()
+
+        history.forEachIndexed { index, (_, emoji) ->
+            val key = normalizeEmoji(emoji)
+            counts[key] = (counts[key] ?: 0) + 1
+            lastSeenIndex[key] = index
+            displayForm[key] = emoji
+        }
+
+        return counts.keys
+            .sortedWith(
+                compareByDescending<String> { counts[it] ?: 0 }
+                    .thenByDescending { lastSeenIndex[it] ?: -1 }
+            )
+            .mapNotNull { displayForm[it] }
+    }
+
+    fun buildCapsuleEmojis(
+        context: Context,
+        currentMyReaction: String?,
+        maxCount: Int = 12
+    ): List<String> {
+        val result = ArrayList<String>(maxCount)
+        val seenKeys = HashSet<String>(maxCount)
+
+        fun addUnique(emoji: String) {
+            val key = normalizeEmoji(emoji)
+            if (result.size < maxCount && key.isNotEmpty() && seenKeys.add(key)) {
+                result.add(emoji)
+            }
+        }
+
+        FIXED_CAPSULE_EMOJIS.forEach { addUnique(it) }
+
+        val activeReaction = currentMyReaction?.takeIf { it.isNotBlank() }
+        if (activeReaction != null && !seenKeys.contains(normalizeEmoji(activeReaction))) {
+            addUnique(activeReaction)
+        }
+
+        getFrequentEmojis(context).forEach { addUnique(it) }
+        BACKUP_CAPSULE_EMOJIS.forEach { addUnique(it) }
+
+        return result
+    }
+}
+
 fun deleteLastCharacterOrEmoji(text: String): String {
     if (text.isEmpty()) return ""
     return try {
@@ -156,6 +304,333 @@ internal fun EmojiText(
         style = style,
         onTextLayout = onTextLayout
     )
+}
+
+private val CapsulePlusIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "CapsulePlus",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+@Composable
+internal fun ReactionCapsuleOverlay(
+    messageId: String,
+    currentMyReaction: String?,
+    isOutgoing: Boolean,
+    tapOffsetInContainer: Offset,
+    containerWidthPx: Int,
+    containerHeightPx: Int,
+    topSafeBoundaryPx: Float,
+    bottomSafeBoundaryPx: Float,
+    onEmojiSelect: (String) -> Unit,
+    onPlusClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    val capsuleBgColor = if (isDarkTheme) Color(0xFF1F272B) else Color.White
+    val capsuleBorderColor = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        Color.Black.copy(alpha = 0.07f)
+    }
+    val selectedCircleColor = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.16f)
+    } else {
+        Color.Black.copy(alpha = 0.09f)
+    }
+    val plusCircleBgColor = if (isDarkTheme) {
+        Color(0xFF333A3E)
+    } else {
+        Color(0xFFE9EDEF)
+    }
+    val plusIconTint = if (isDarkTheme) {
+        Color.White.copy(alpha = 0.88f)
+    } else {
+        Color(0xFF3B4A54)
+    }
+
+    val capsuleEmojis = remember(messageId, currentMyReaction) {
+        ReactionFrequencyHelper.buildCapsuleEmojis(
+            context = context,
+            currentMyReaction = currentMyReaction,
+            maxCount = 12
+        )
+    }
+
+    val capsuleHeightDp = 50.dp
+    val sideMarginDp = 10.dp
+    val gapAboveTapPx = with(density) { 14.dp.toPx() }
+    val gapBelowTapPx = with(density) { 18.dp.toPx() }
+    val sideMarginPx = with(density) { sideMarginDp.toPx() }
+    val screenAvailableWidthDp = with(density) { containerWidthPx.toDp() } - (sideMarginDp * 2) - 4.dp
+    val visibleEmojiStripWidthDp = (screenAvailableWidthDp - 52.dp).coerceIn(180.dp, 244.dp)
+    val emojiSlotWidthDp = visibleEmojiStripWidthDp / 6f
+
+    val estimatedWidthPx = with(density) { (visibleEmojiStripWidthDp + 52.dp).roundToPx() }
+    val estimatedHeightPx = with(density) { capsuleHeightDp.roundToPx() }
+
+    var measuredSize by remember(messageId) {
+        mutableStateOf(IntSize(estimatedWidthPx, estimatedHeightPx))
+    }
+
+    val capsuleProgress = remember(messageId) { Animatable(0f) }
+    LaunchedEffect(messageId) {
+        capsuleProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 155, easing = FastOutSlowInEasing)
+        )
+    }
+
+    val scrollState = rememberScrollState()
+
+    val effectiveWidthPx = if (measuredSize.width > 0) measuredSize.width else estimatedWidthPx
+    val effectiveHeightPx = if (measuredSize.height > 0) measuredSize.height else estimatedHeightPx
+
+    val targetX = if (isOutgoing) {
+        (containerWidthPx - effectiveWidthPx - sideMarginPx)
+    } else {
+        sideMarginPx
+    }.coerceIn(
+        sideMarginPx,
+        (containerWidthPx - effectiveWidthPx - sideMarginPx).coerceAtLeast(sideMarginPx)
+    )
+
+    val aboveTapY = tapOffsetInContainer.y - effectiveHeightPx - gapAboveTapPx
+    val rawTargetY = if (aboveTapY >= topSafeBoundaryPx) {
+        aboveTapY
+    } else {
+        tapOffsetInContainer.y + gapBelowTapPx
+    }
+    val maxAllowedY = (bottomSafeBoundaryPx - effectiveHeightPx).coerceAtLeast(topSafeBoundaryPx)
+    val targetY = rawTargetY.coerceIn(topSafeBoundaryPx, maxAllowedY)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(messageId) {
+                detectTapGestures(
+                    onTap = { onDismiss() },
+                    onLongPress = { onDismiss() }
+                )
+            }
+    ) {
+        Surface(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        x = targetX.roundToInt(),
+                        y = targetY.roundToInt()
+                    )
+                }
+                .onSizeChanged { measuredSize = it }
+                .graphicsLayer {
+                    val p = capsuleProgress.value
+                    val s = 0.80f + (0.20f * p)
+                    scaleX = s
+                    scaleY = s
+                    alpha = (p * 1.35f).coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = if (isOutgoing) 0.90f else 0.10f,
+                        pivotFractionY = 1f
+                    )
+                }
+                .height(capsuleHeightDp)
+                .pointerInput(messageId) {
+                    detectTapGestures(onTap = {})
+                },
+            shape = CircleShape,
+            color = capsuleBgColor,
+            border = BorderStroke(width = 0.8.dp, color = capsuleBorderColor),
+            shadowElevation = 8.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 7.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(visibleEmojiStripWidthDp)
+                        .height(capsuleHeightDp)
+                        .clipToBounds()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val fadeWidthPx = 18.dp.toPx()
+                            val w = size.width
+                            if (w > fadeWidthPx * 2f) {
+                                if (scrollState.value > 0) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color.Transparent, Color.Black),
+                                            startX = 0f,
+                                            endX = fadeWidthPx
+                                        ),
+                                        topLeft = Offset(0f, 0f),
+                                        size = Size(fadeWidthPx, size.height),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                                if (scrollState.value < scrollState.maxValue) {
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(Color.Black, Color.Transparent),
+                                            startX = w - fadeWidthPx,
+                                            endX = w
+                                        ),
+                                        topLeft = Offset(w - fadeWidthPx, 0f),
+                                        size = Size(fadeWidthPx, size.height),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .horizontalScroll(scrollState),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        capsuleEmojis.forEachIndexed { index, emojiStr ->
+                            val isSelected = ReactionFrequencyHelper.emojisMatch(emojiStr, currentMyReaction)
+                            CapsuleEmojiCell(
+                                messageId = messageId,
+                                index = index,
+                                emoji = emojiStr,
+                                isSelected = isSelected,
+                                selectedCircleColor = selectedCircleColor,
+                                slotWidthDp = emojiSlotWidthDp,
+                                onClick = { onEmojiSelect(emojiStr) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                val plusInteraction = remember { MutableInteractionSource() }
+                val isPlusPressed by plusInteraction.collectIsPressedAsState()
+                val plusScale by animateFloatAsState(
+                    targetValue = if (isPlusPressed) 0.86f else 1f,
+                    animationSpec = tween(durationMillis = 90),
+                    label = "capsulePlusScale"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .graphicsLayer {
+                            scaleX = plusScale
+                            scaleY = plusScale
+                        }
+                        .clip(CircleShape)
+                        .background(plusCircleBgColor)
+                        .clickable(
+                            interactionSource = plusInteraction,
+                            indication = null
+                        ) {
+                            onPlusClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = CapsulePlusIcon,
+                        contentDescription = "More reactions",
+                        tint = plusIconTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapsuleEmojiCell(
+    messageId: String,
+    index: Int,
+    emoji: String,
+    isSelected: Boolean,
+    selectedCircleColor: Color,
+    slotWidthDp: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit
+) {
+    val shouldStagger = index < 6
+    val waveScale = remember(messageId, index) {
+        Animatable(if (shouldStagger) 0.35f else 1f)
+    }
+
+    LaunchedEffect(messageId, index) {
+        if (shouldStagger) {
+            delay(index * 22L)
+            waveScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.65f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.82f else 1f,
+        animationSpec = tween(durationMillis = 85),
+        label = "capsuleEmojiPress"
+    )
+
+    Box(
+        modifier = Modifier
+            .width(slotWidthDp)
+            .height(44.dp)
+            .graphicsLayer {
+                val combinedScale = waveScale.value * pressScale
+                scaleX = combinedScale
+                scaleY = combinedScale
+                alpha = if (shouldStagger) {
+                    ((waveScale.value - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                } else 1f
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                onClick()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(selectedCircleColor)
+            )
+        }
+
+        Text(
+            text = emoji,
+            fontSize = 26.sp,
+            textAlign = TextAlign.Center,
+            style = TextStyle(
+                platformStyle = PlatformTextStyle(includeFontPadding = false)
+            )
+        )
+    }
 }
 
 private val StickerTabIcon: ImageVector by lazy {
@@ -473,7 +948,8 @@ fun ChatEmojiPicker(
     heightDp: Float,
     onEmojiClick: (String) -> Unit,
     onBackspaceClick: () -> Unit,
-    onStickerClick: ((File) -> Unit)? = null
+    onStickerClick: ((File) -> Unit)? = null,
+    recordToTypingRecents: Boolean = (onStickerClick != null)
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -493,7 +969,8 @@ fun ChatEmojiPicker(
 
     var selectedCategoryIndex by remember { mutableIntStateOf(0) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
-    var recentEmojis by remember { mutableStateOf(RecentEmojiHelper.getRecentEmojis(context)) }
+    // Snapshot frozen for the entire time the picker stays open; updates only after closing and reopening
+    val recentEmojis = remember { RecentEmojiHelper.getRecentEmojis(context) }
     var savedStickers by remember { mutableStateOf<List<File>>(emptyList()) }
     var askedStoragePermissionOnce by remember { mutableStateOf(false) }
 
@@ -704,8 +1181,9 @@ fun ChatEmojiPicker(
                                                     .aspectRatio(1f)
                                                     .bounceClick(scaleDown = 0.88f) {
                                                         onEmojiClick(emojiStr)
-                                                        RecentEmojiHelper.recordEmoji(context, emojiStr)
-                                                        recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
+                                                        if (recordToTypingRecents) {
+                                                            RecentEmojiHelper.recordEmoji(context, emojiStr)
+                                                        }
                                                     },
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -767,8 +1245,9 @@ fun ChatEmojiPicker(
                                                 .aspectRatio(1f)
                                                 .bounceClick(scaleDown = 0.88f) {
                                                     onEmojiClick(emojiStr)
-                                                    RecentEmojiHelper.recordEmoji(context, emojiStr)
-                                                    recentEmojis = RecentEmojiHelper.getRecentEmojis(context)
+                                                    if (recordToTypingRecents) {
+                                                        RecentEmojiHelper.recordEmoji(context, emojiStr)
+                                                    }
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
