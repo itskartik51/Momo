@@ -13,7 +13,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,6 +151,8 @@ internal fun StickerBubbleContent(
     formattedTime: String,
     myCode: Int,
     partnerDisplayName: String,
+    isSelectionMode: Boolean = false,
+    onToggleSelect: (String) -> Unit = {},
     onReplyClick: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -194,7 +196,17 @@ internal fun StickerBubbleContent(
                     myCode = myCode,
                     partnerDisplayName = partnerDisplayName,
                     isOutgoing = isOutgoing,
-                    onReplyClick = onReplyClick
+                    isSelectionMode = isSelectionMode,
+                    onReplyClick = { replyId ->
+                        if (isSelectionMode) {
+                            onToggleSelect(message.id)
+                        } else {
+                            onReplyClick(replyId)
+                        }
+                    },
+                    onLongPress = {
+                        onToggleSelect(message.id)
+                    }
                 )
             }
         }
@@ -280,6 +292,9 @@ internal fun MediaBubbleMessageContent(
     val hasReply = replyToMessage != null
     val hasCaption = message.text.isNotBlank()
 
+    val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
+    val currentOnDoubleTapReact by rememberUpdatedState(onDoubleTapReact)
+
     var mediaFile by remember(message.id, message.localPath, message.status) {
         val path = message.localPath
         val resolved = if (path.isNullOrBlank()) null else {
@@ -296,6 +311,8 @@ internal fun MediaBubbleMessageContent(
         }
         mutableStateOf(resolved)
     }
+
+    val currentHasMediaFile by rememberUpdatedState(mediaFile != null)
 
     LaunchedEffect(message.id, message.localPath, mediaFile) {
         if (mediaFile == null && !message.localPath.isNullOrBlank()) {
@@ -379,7 +396,17 @@ internal fun MediaBubbleMessageContent(
                     myCode = myCode,
                     partnerDisplayName = partnerDisplayName,
                     isOutgoing = isOutgoing,
-                    onReplyClick = onReplyClick
+                    isSelectionMode = isSelectionMode,
+                    onReplyClick = { replyId ->
+                        if (isSelectionMode) {
+                            onToggleSelect(message.id)
+                        } else {
+                            onReplyClick(replyId)
+                        }
+                    },
+                    onLongPress = {
+                        onToggleSelect(message.id)
+                    }
                 )
             }
         }
@@ -407,19 +434,23 @@ internal fun MediaBubbleMessageContent(
                 .aspectRatio(mediaAspectRatio)
                 .clip(innerMediaClipShape)
                 .background(Color.Black.copy(alpha = 0.28f))
-                .pointerInput(message.id, isSelectionMode, mediaFile != null) {
-                    detectTapGestures(
+                .pointerInput(message.id, isSelectionMode) {
+                    detectChatTapGestures(
+                        isSelectionMode = isSelectionMode,
+                        onLongPress = {
+                            currentOnToggleSelect(message.id)
+                        },
                         onTap = {
                             if (isSelectionMode) {
-                                onToggleSelect(message.id)
-                            } else if (mediaFile != null) {
+                                currentOnToggleSelect(message.id)
+                            } else if (currentHasMediaFile) {
                                 showPrefPlayer = true
                             }
                         },
-                        onDoubleTap = {
-                            if (!isSelectionMode) {
-                                onDoubleTapReact(message.id)
-                            }
+                        onDoubleTap = if (!isSelectionMode) {
+                            { currentOnDoubleTapReact(message.id) }
+                        } else {
+                            null
                         }
                     )
                 },
@@ -493,13 +524,21 @@ internal fun MediaBubbleMessageContent(
                         modifier = Modifier
                             .clip(RoundedCornerShape(22.dp))
                             .background(Color.Black.copy(alpha = 0.62f))
-                            .bounceClick(scaleDown = 0.94f) {
+                            .then(
                                 if (isSelectionMode) {
-                                    onToggleSelect(message.id)
+                                    Modifier.pointerInput(message.id, true) {
+                                        detectChatTapGestures(
+                                            isSelectionMode = true,
+                                            onTap = { currentOnToggleSelect(message.id) },
+                                            onLongPress = { currentOnToggleSelect(message.id) }
+                                        )
+                                    }
                                 } else {
-                                    ChatEngine.downloadMediaMessage(context, message)
+                                    Modifier.bounceClick(scaleDown = 0.94f) {
+                                        ChatEngine.downloadMediaMessage(context, message)
+                                    }
                                 }
-                            }
+                            )
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
