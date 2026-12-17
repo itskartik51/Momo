@@ -438,7 +438,8 @@ object ChatRepository {
             return
         }
 
-        val clampedDesired = desiredCount.coerceIn(DEFAULT_RAM_WINDOW_SIZE, totalVisibleAvailable)
+        val minWindow = minOf(DEFAULT_RAM_WINDOW_SIZE, totalVisibleAvailable)
+        val clampedDesired = desiredCount.coerceIn(minWindow, totalVisibleAvailable)
         val result = ArrayList<ChatMessage>(clampedDesired)
 
         if (hotVisible.size >= clampedDesired) {
@@ -655,7 +656,9 @@ object ChatRepository {
         keepCount: Int = DEFAULT_RAM_WINDOW_SIZE
     ) = withContext(Dispatchers.IO) {
         if (CompanionSessionStore.isGuestMode) return@withContext
+        if (ChatEngine.isChatScreenActive()) return@withContext
         mutex.withLock {
+            if (ChatEngine.isChatScreenActive()) return@withLock
             val appContext = context.applicationContext
             if (!isInitialized) return@withLock
             targetRamWindowSize = keepCount
