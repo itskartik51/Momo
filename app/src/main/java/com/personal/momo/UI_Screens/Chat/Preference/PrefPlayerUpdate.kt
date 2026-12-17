@@ -25,8 +25,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,6 +69,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -95,12 +98,18 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -127,6 +136,7 @@ import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.BreakIterator
 import kotlin.math.abs
 
 private val BackArrowIcon: ImageVector by lazy {
@@ -292,7 +302,6 @@ fun PrefStatusPlayer(
 
     var isImmersiveCleanMode by remember { mutableStateOf(false) }
     var isCaptionExpanded by remember(currentStatus.id) { mutableStateOf(false) }
-    var isCaptionOverflowing by remember(currentStatus.id) { mutableStateOf(false) }
 
     var replyInputText by remember { mutableStateOf("") }
     var isReplyFocused by remember { mutableStateOf(false) }
@@ -356,7 +365,6 @@ fun PrefStatusPlayer(
 
     val countedStatusIds = remember { mutableSetOf<String>() }
 
-    // Pause status playback & timers immediately when app goes to background or screen locks
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -524,15 +532,33 @@ fun PrefStatusPlayer(
         )
     }
 
-    val bottomViewShadowBrush = remember {
+    val bottomSoftOverlayBrush = remember {
         Brush.verticalGradient(
             colors = listOf(
                 Color.Transparent,
-                Color.Black.copy(alpha = 0.28f),
-                Color.Black.copy(alpha = 0.58f)
+                Color.Black.copy(alpha = 0.24f),
+                Color.Black.copy(alpha = 0.56f)
             )
         )
     }
+
+    val bottomExpandedOverlayBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.52f),
+                Color.Black.copy(alpha = 0.78f)
+            )
+        )
+    }
+
+    val cleanStatusCaption = remember(currentStatus.caption) {
+        currentStatus.caption.trim()
+    }
+    val showCaptionSection = cleanStatusCaption.isNotEmpty() && !isImmersiveCleanMode && !isReplying
+    val showViewsSection = isOwnStatus && currentStatus.viewCount > 0 && !isImmersiveCleanMode
+    val showReplySection = !isOwnStatus && !isImmersiveCleanMode && onReplySend != null
+    val hasBottomOverlayContent = showCaptionSection || showViewsSection || showReplySection
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -696,7 +722,7 @@ fun PrefStatusPlayer(
 
                         val holdJob = coroutineScope.launch {
                             delay(200L)
-                            if (!isDrag && !isImmersiveCleanMode && !isCaptionExpanded && !isKeyboardOpen && !isReplyFocused) {
+                            if (!down.isConsumed && !isDrag && !isImmersiveCleanMode && !isCaptionExpanded && !isKeyboardOpen && !isReplyFocused) {
                                 isUserPaused = true
                                 isHold = true
                             }
@@ -775,7 +801,6 @@ fun PrefStatusPlayer(
                     }
                 }
         ) {
-            // Full-screen media centered at the exact physical screen center regardless of status bar / keyboard insets
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1088,63 +1113,38 @@ fun PrefStatusPlayer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
+                    .then(
+                        if (hasBottomOverlayContent) {
+                            Modifier.background(
+                                if (isCaptionExpanded) bottomExpandedOverlayBrush else bottomSoftOverlayBrush
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(bottom = effectiveBottomInsetDp)
             ) {
-                if (currentStatus.caption.isNotBlank()) {
+                if (cleanStatusCaption.isNotEmpty()) {
                     AnimatedVisibility(
                         visible = !isImmersiveCleanMode && !isReplying,
                         enter = fadeIn(animationSpec = tween(200)),
                         exit = fadeOut(animationSpec = tween(200)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.Black.copy(alpha = 0.70f))
-                                .padding(horizontal = 20.dp, vertical = 12.dp)
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                val scrollState = rememberScrollState()
-                                val textModifier = if (isCaptionExpanded) {
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 240.dp)
-                                        .verticalScroll(scrollState)
-                                } else {
-                                    Modifier.fillMaxWidth()
-                                }
-
-                                Text(
-                                    text = currentStatus.caption,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color.White,
-                                    lineHeight = 21.sp,
-                                    maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    onTextLayout = { textLayoutResult ->
-                                        if (!isCaptionExpanded) {
-                                            isCaptionOverflowing = textLayoutResult.hasVisualOverflow || textLayoutResult.lineCount > 3
-                                        }
-                                    },
-                                    modifier = textModifier
-                                )
-
-                                if (isCaptionOverflowing || isCaptionExpanded) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = if (isCaptionExpanded) "Show less" else "Read more",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF34B7F1),
-                                        modifier = Modifier
-                                            .bounceClick(scaleDown = 0.94f) {
-                                                isCaptionExpanded = !isCaptionExpanded
-                                            }
-                                            .padding(vertical = 2.dp)
+                        key(currentStatus.id) {
+                            StatusCaptionSection(
+                                caption = cleanStatusCaption,
+                                isExpanded = isCaptionExpanded,
+                                onExpand = { isCaptionExpanded = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = 18.dp,
+                                        end = 18.dp,
+                                        top = 24.dp,
+                                        bottom = if (showViewsSection || showReplySection) 6.dp else 12.dp
                                     )
-                                }
-                            }
+                            )
                         }
                     }
                 }
@@ -1159,16 +1159,9 @@ fun PrefStatusPlayer(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(
-                                    if (currentStatus.caption.isBlank()) {
-                                        Modifier.background(bottomViewShadowBrush)
-                                    } else {
-                                        Modifier.background(Color.Black.copy(alpha = 0.70f))
-                                    }
-                                )
                                 .padding(
-                                    top = if (currentStatus.caption.isBlank()) 14.dp else 2.dp,
-                                    bottom = 4.dp
+                                    top = if (showCaptionSection) 4.dp else 20.dp,
+                                    bottom = 8.dp
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1201,7 +1194,12 @@ fun PrefStatusPlayer(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = if (showCaptionSection) 4.dp else 14.dp,
+                                bottom = 8.dp
+                            )
                     ) {
                         Row(
                             modifier = Modifier
@@ -1418,5 +1416,180 @@ fun PrefStatusPlayer(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StatusCaptionSection(
+    caption: String,
+    isExpanded: Boolean,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val captionStyle = remember {
+        TextStyle(
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Normal,
+            color = Color.White.copy(alpha = 0.96f),
+            lineHeight = 21.sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        )
+    }
+    val readMoreSpanStyle = remember {
+        SpanStyle(
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White
+        )
+    }
+
+    BoxWithConstraints(modifier = modifier) {
+        val maxWidthPx = constraints.maxWidth
+
+        val collapsedPair = remember(caption, maxWidthPx) {
+            buildCollapsedStatusCaption(
+                caption = caption,
+                maxWidthPx = maxWidthPx,
+                textMeasurer = textMeasurer,
+                textStyle = captionStyle,
+                readMoreSpanStyle = readMoreSpanStyle
+            )
+        }
+        val collapsedAnnotated = collapsedPair.first
+        val isTruncated = collapsedPair.second
+
+        if (isExpanded) {
+            val scrollState = rememberScrollState()
+            Text(
+                text = caption,
+                style = captionStyle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(scrollState)
+            )
+        } else {
+            var isPressed by remember { mutableStateOf(false) }
+            val pressScale by animateFloatAsState(
+                targetValue = if (isTruncated && isPressed) 0.97f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "statusCaptionReadMoreScale"
+            )
+
+            Text(
+                text = collapsedAnnotated,
+                style = captionStyle,
+                maxLines = 3,
+                overflow = TextOverflow.Clip,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    }
+                    .then(
+                        if (isTruncated) {
+                            Modifier.pointerInput(caption) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = true)
+                                    down.consume()
+                                    isPressed = true
+                                    try {
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null) {
+                                            up.consume()
+                                            onExpand()
+                                        }
+                                    } finally {
+                                        isPressed = false
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+            )
+        }
+    }
+}
+
+private fun buildCollapsedStatusCaption(
+    caption: String,
+    maxWidthPx: Int,
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
+    textStyle: TextStyle,
+    readMoreSpanStyle: SpanStyle
+): Pair<AnnotatedString, Boolean> {
+    if (caption.isEmpty() || maxWidthPx <= 0) {
+        return AnnotatedString(caption) to false
+    }
+
+    val measureConstraints = Constraints(maxWidth = maxWidthPx)
+    val fullLayout = textMeasurer.measure(
+        text = caption,
+        style = textStyle,
+        maxLines = 3,
+        overflow = TextOverflow.Clip,
+        constraints = measureConstraints
+    )
+
+    val lastLineIndex = (fullLayout.lineCount - 1).coerceAtLeast(0)
+    val visibleEndOffset = fullLayout.getLineEnd(lastLineIndex, visibleEnd = true)
+    val overflows = fullLayout.hasVisualOverflow || visibleEndOffset < caption.length
+
+    if (!overflows) {
+        return AnnotatedString(caption) to false
+    }
+
+    fun makeCandidate(endIndex: Int): AnnotatedString {
+        val safeEnd = findSafeGraphemeBoundary(caption, endIndex)
+        val prefix = caption.substring(0, safeEnd).trimEnd()
+        return buildAnnotatedString {
+            append(prefix)
+            append("...")
+            withStyle(readMoreSpanStyle) {
+                append("Read more")
+            }
+        }
+    }
+
+    var low = 0
+    var high = visibleEndOffset.coerceIn(0, caption.length)
+    var bestCut = 0
+
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        val candidate = makeCandidate(mid)
+        val candidateLayout = textMeasurer.measure(
+            text = candidate,
+            style = textStyle,
+            maxLines = 3,
+            overflow = TextOverflow.Clip,
+            constraints = measureConstraints
+        )
+        if (!candidateLayout.hasVisualOverflow && candidateLayout.lineCount <= 3) {
+            bestCut = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+
+    return makeCandidate(bestCut) to true
+}
+
+private fun findSafeGraphemeBoundary(text: String, maxIndex: Int): Int {
+    val clamped = maxIndex.coerceIn(0, text.length)
+    if (clamped == 0 || clamped == text.length) return clamped
+    val iterator = BreakIterator.getCharacterInstance()
+    iterator.setText(text)
+    return if (iterator.isBoundary(clamped)) {
+        clamped
+    } else {
+        iterator.preceding(clamped).coerceAtLeast(0)
     }
 }
