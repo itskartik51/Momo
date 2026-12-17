@@ -30,6 +30,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -95,7 +97,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal.momo.UI_Screens.Chat.Preference.PrefSearchManager
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
-import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -421,20 +422,20 @@ internal fun MessageBubbleRow(
     val hasReactions = message.reactions.isNotEmpty()
     val isFramelessMediaOnly = isMedia && message.text.isBlank()
     val reactionBadgeOffsetY = if (isFramelessMediaOnly) 17.dp else 20.dp
+    val reactionTouchPadH = 14.dp
+    val reactionTouchPadTop = 16.dp
     val baseBottomSpacing = when {
         isBottomMostMessage -> 5.dp
         isLastInSenderGroup -> 8.5.dp
         else -> 2.5.dp
     }
-    val bottomSpacing = if (hasReactions) {
-        if (isBottomMostMessage) {
-            reactionBadgeOffsetY + 3.dp
-        } else {
-            reactionBadgeOffsetY + if (isLastInSenderGroup) 6.dp else 4.dp
-        }
-    } else {
-        baseBottomSpacing
+    val badgeBottomPad = when {
+        isBottomMostMessage -> 3.dp
+        isLastInSenderGroup -> 6.dp
+        else -> 4.dp
     }
+    val badgeBottomClearance = if (hasReactions) reactionBadgeOffsetY + badgeBottomPad else 0.dp
+    val bottomSpacing = if (hasReactions) 0.dp else baseBottomSpacing
 
     val nonTailIndentStart = if (!isOutgoing && !isFirstInSenderGroup) TailExtensionWidth else 0.dp
     val nonTailIndentEnd = if (isOutgoing && !isFirstInSenderGroup) TailExtensionWidth else 0.dp
@@ -628,46 +629,38 @@ internal fun MessageBubbleRow(
                             }
                         }
                 ) {
-                    StickerBubbleContent(
-                        message = message,
-                        replyToMessage = replyToMessage,
-                        isOutgoing = isOutgoing,
-                        isLastInGroup = isLastInGroup,
-                        formattedTime = formattedTime,
-                        myCode = myCode,
-                        partnerDisplayName = partnerDisplayName,
-                        isSelectionMode = isSelectionMode,
-                        onToggleSelect = onToggleSelect,
-                        onReplyClick = onReplyClick
-                    )
+                    Box(
+                        modifier = Modifier
+                            .align(if (isOutgoing) Alignment.TopEnd else Alignment.TopStart)
+                            .padding(bottom = badgeBottomClearance)
+                    ) {
+                        StickerBubbleContent(
+                            message = message,
+                            replyToMessage = replyToMessage,
+                            isOutgoing = isOutgoing,
+                            isLastInGroup = isLastInGroup,
+                            formattedTime = formattedTime,
+                            myCode = myCode,
+                            partnerDisplayName = partnerDisplayName,
+                            isSelectionMode = isSelectionMode,
+                            onToggleSelect = onToggleSelect,
+                            onReplyClick = onReplyClick
+                        )
+                    }
 
                     if (hasReactions) {
                         ReactionBadge(
                             messageId = message.id,
                             reactions = message.reactions,
                             isOutgoing = isOutgoing,
-                            isFirstInSenderGroup = isFirstInSenderGroup,
+                            isSelectionMode = isSelectionMode,
+                            touchPadHorizontal = reactionTouchPadH,
+                            touchPadTop = reactionTouchPadTop,
+                            touchPadBottom = badgeBottomPad,
+                            onClick = { currentOnReactionBadgeClick(message) },
+                            onToggleSelect = { currentOnToggleSelect(message.id) },
                             modifier = Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
-                                .offset(
-                                    x = if (isOutgoing) (-14).dp else 14.dp,
-                                    y = reactionBadgeOffsetY
-                                )
-                                .then(
-                                    if (isSelectionMode) {
-                                        Modifier.pointerInput(message.id, true) {
-                                            detectChatTapGestures(
-                                                isSelectionMode = true,
-                                                onTap = { currentOnToggleSelect(message.id) },
-                                                onLongPress = { currentOnToggleSelect(message.id) }
-                                            )
-                                        }
-                                    } else {
-                                        Modifier.bounceClick(scaleDown = 0.90f) {
-                                            currentOnReactionBadgeClick(message)
-                                        }
-                                    }
-                                )
                         )
                     }
                 }
@@ -691,7 +684,10 @@ internal fun MessageBubbleRow(
                         }
                 ) {
                     Surface(
-                        modifier = Modifier.widthIn(max = 304.dp),
+                        modifier = Modifier
+                            .align(if (isOutgoing) Alignment.TopEnd else Alignment.TopStart)
+                            .padding(bottom = badgeBottomClearance)
+                            .widthIn(max = 304.dp),
                         shape = bubbleShape,
                         color = if (isOutgoing) Color.Transparent else MaterialTheme.colorScheme.surface,
                         border = if (isOutgoing) null else BorderStroke(
@@ -749,27 +745,16 @@ internal fun MessageBubbleRow(
                             messageId = message.id,
                             reactions = message.reactions,
                             isOutgoing = isOutgoing,
-                            isFirstInSenderGroup = isFirstInSenderGroup,
+                            isSelectionMode = isSelectionMode,
+                            touchPadHorizontal = reactionTouchPadH,
+                            touchPadTop = reactionTouchPadTop,
+                            touchPadBottom = badgeBottomPad,
+                            onClick = { currentOnReactionBadgeClick(message) },
+                            onToggleSelect = { currentOnToggleSelect(message.id) },
                             modifier = Modifier
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
-                                    x = if (isOutgoing) (-14).dp else (if (isFirstInSenderGroup) 18.dp else 12.dp),
-                                    y = reactionBadgeOffsetY
-                                )
-                                .then(
-                                    if (isSelectionMode) {
-                                        Modifier.pointerInput(message.id, true) {
-                                            detectChatTapGestures(
-                                                isSelectionMode = true,
-                                                onTap = { currentOnToggleSelect(message.id) },
-                                                onLongPress = { currentOnToggleSelect(message.id) }
-                                            )
-                                        }
-                                    } else {
-                                        Modifier.bounceClick(scaleDown = 0.90f) {
-                                            currentOnReactionBadgeClick(message)
-                                        }
-                                    }
+                                    x = if (isOutgoing) 0.dp else (if (isFirstInSenderGroup) 4.dp else (-2).dp)
                                 )
                         )
                     }
@@ -784,7 +769,12 @@ private fun ReactionBadge(
     messageId: String,
     reactions: Map<Int, String>,
     isOutgoing: Boolean,
-    isFirstInSenderGroup: Boolean,
+    isSelectionMode: Boolean,
+    touchPadHorizontal: Dp,
+    touchPadTop: Dp,
+    touchPadBottom: Dp,
+    onClick: () -> Unit,
+    onToggleSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val emojis = remember(reactions) { reactions.values.toList() }
@@ -792,8 +782,12 @@ private fun ReactionBadge(
     val isSingle = emojis.size == 1
     val isLightBg = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
+
     var previousReactions by remember(messageId) { mutableStateOf(reactions) }
     val popScale = remember(messageId) { Animatable(1f) }
+    var isPressed by remember { mutableStateOf(false) }
 
     LaunchedEffect(reactions) {
         if (reactions != previousReactions) {
@@ -811,6 +805,12 @@ private fun ReactionBadge(
         }
     }
 
+    val pressScale by animateFloatAsState(
+        targetValue = if (!isSelectionMode && isPressed) 0.90f else 1f,
+        animationSpec = tween(durationMillis = 85),
+        label = "reactionBadgePressScale"
+    )
+
     val badgeBgColor = if (isOutgoing) {
         Color(0xFF38101E)
     } else if (isLightBg) {
@@ -825,58 +825,104 @@ private fun ReactionBadge(
         Color(0xFF0D0E15)
     }
 
-    val animatedModifier = modifier.graphicsLayer {
-        scaleX = popScale.value
-        scaleY = popScale.value
-    }
-
-    if (isSingle) {
-        Box(
-            modifier = animatedModifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(badgeBgColor)
-                .border(
-                    width = 1.5.dp,
-                    color = cutoutBorderColor,
-                    shape = CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = emojis.first(),
-                fontSize = 13.5.sp,
-                textAlign = TextAlign.Center,
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                )
-            )
-        }
-    } else {
-        val badgeText = if (distinctEmojis.size == 1 && emojis.size > 1) {
-            "${distinctEmojis[0]} 2"
-        } else {
-            distinctEmojis.joinToString(" ")
-        }
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = badgeBgColor,
-            border = BorderStroke(
-                width = 1.5.dp,
-                color = cutoutBorderColor
+    Box(
+        modifier = modifier
+            .pointerInput(messageId, isSelectionMode) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    if (!isSelectionMode) {
+                        isPressed = true
+                    }
+                    try {
+                        val upOrCancel = try {
+                            withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                                waitForUpOrCancellation()
+                            }
+                        } catch (_: PointerEventTimeoutCancellationException) {
+                            isPressed = false
+                            currentOnToggleSelect()
+                            do {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { it.consume() }
+                            } while (event.changes.any { it.pressed })
+                            return@awaitEachGesture
+                        }
+                        if (upOrCancel != null) {
+                            upOrCancel.consume()
+                            if (isSelectionMode) {
+                                currentOnToggleSelect()
+                            } else {
+                                currentOnClick()
+                            }
+                        }
+                    } finally {
+                        isPressed = false
+                    }
+                }
+            }
+            .padding(
+                start = touchPadHorizontal,
+                end = touchPadHorizontal,
+                top = touchPadTop,
+                bottom = touchPadBottom
             ),
-            shadowElevation = 1.dp,
-            modifier = animatedModifier
-        ) {
-            Text(
-                text = badgeText,
-                fontSize = 12.5.sp,
-                color = if (isLightBg && !isOutgoing) MaterialTheme.colorScheme.onSurface else Color.White,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+        contentAlignment = Alignment.Center
+    ) {
+        val animatedModifier = Modifier.graphicsLayer {
+            val combinedScale = popScale.value * pressScale
+            scaleX = combinedScale
+            scaleY = combinedScale
+        }
+
+        if (isSingle) {
+            Box(
+                modifier = animatedModifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(badgeBgColor)
+                    .border(
+                        width = 1.5.dp,
+                        color = cutoutBorderColor,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = emojis.first(),
+                    fontSize = 13.5.sp,
+                    textAlign = TextAlign.Center,
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
                 )
-            )
+            }
+        } else {
+            val badgeText = if (distinctEmojis.size == 1 && emojis.size > 1) {
+                "${distinctEmojis[0]} 2"
+            } else {
+                distinctEmojis.joinToString(" ")
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = badgeBgColor,
+                border = BorderStroke(
+                    width = 1.5.dp,
+                    color = cutoutBorderColor
+                ),
+                shadowElevation = 1.dp,
+                modifier = animatedModifier
+            ) {
+                Text(
+                    text = badgeText,
+                    fontSize = 12.5.sp,
+                    color = if (isLightBg && !isOutgoing) MaterialTheme.colorScheme.onSurface else Color.White,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
+                    style = TextStyle(
+                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                    )
+                )
+            }
         }
     }
 }
