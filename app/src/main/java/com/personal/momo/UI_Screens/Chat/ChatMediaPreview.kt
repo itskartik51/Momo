@@ -172,7 +172,7 @@ internal fun ChatMediaPreview(
     }
     var actionDispatched by remember(mediaUri) { mutableStateOf(false) }
 
-    // Same keyboard <-> emoji state system copied from ChatScreen
+    // Read-only lookup of keyboard/root metrics managed by ChatScreen (no duplicate pref writes)
     val rootHeightPrefKey = remember(configuration.orientation, configuration.screenHeightDp) {
         "root_height_px_${configuration.orientation}_${configuration.screenHeightDp}"
     }
@@ -292,12 +292,6 @@ internal fun ChatMediaPreview(
         val currentRootHeightPx = constraints.maxHeight
         if (currentRootHeightPx > maxRootHeightPx) {
             maxRootHeightPx = currentRootHeightPx
-            SideEffect {
-                context.getSharedPreferences("momo_keyboard_prefs", Context.MODE_PRIVATE)
-                    .edit()
-                    .putInt(rootHeightPrefKey, currentRootHeightPx)
-                    .apply()
-            }
         }
 
         val effectiveMaxRootHeightPx = maxOf(maxRootHeightPx, currentRootHeightPx)
@@ -306,6 +300,9 @@ internal fun ChatMediaPreview(
         val cachedKeyboardHeightPx = with(density) { cachedKeyboardHeightDp.dp.roundToPx() }
         val minKeyboardThresholdPx = navBarsBottom + with(density) { 120.dp.roundToPx() }
         val closedThresholdPx = navBarsBottom + with(density) { 24.dp.roundToPx() }
+        val roundingTolerancePx = with(density) { 2.dp.roundToPx() }
+        val minReleaseHeightPx = (cachedKeyboardHeightPx - roundingTolerancePx)
+            .coerceAtLeast(minKeyboardThresholdPx)
         val isKeyboardActuallyOpen = liveKeyboardHeightPx > minKeyboardThresholdPx
 
         SideEffect {
@@ -314,10 +311,10 @@ internal fun ChatMediaPreview(
             }
         }
 
-        // Exact same height measurement & overlap hold logic as ChatScreen
-        LaunchedEffect(liveKeyboardHeightPx) {
+        // Keep emoji dock locked until IME reaches full cached height to avoid mid-transition drop/jerk
+        LaunchedEffect(liveKeyboardHeightPx, cachedKeyboardHeightPx, isWaitingForImeToShow) {
             if (liveKeyboardHeightPx > minKeyboardThresholdPx) {
-                if (isWaitingForImeToShow && liveKeyboardHeightPx >= (cachedKeyboardHeightPx * 0.85f).toInt()) {
+                if (isWaitingForImeToShow && liveKeyboardHeightPx >= minReleaseHeightPx) {
                     isEmojiPickerOpen = false
                     isWaitingForImeToShow = false
                 } else if (!isWaitingForImeToHide && !isWaitingForImeToShow && isEmojiPickerOpen) {
@@ -325,11 +322,14 @@ internal fun ChatMediaPreview(
                 }
 
                 if (!isWaitingForImeToHide) {
-                    delay(120L)
+                    delay(160L)
                     val settledDp = with(density) { liveKeyboardHeightPx.toDp().value }
                     if (settledDp in 180f..520f && abs(cachedKeyboardHeightDp - settledDp) > 1f) {
                         cachedKeyboardHeightDp = settledDp
-                        KeyboardHeightHelper.saveKeyboardHeight(context, settledDp)
+                    }
+                    if (isWaitingForImeToShow) {
+                        isEmojiPickerOpen = false
+                        isWaitingForImeToShow = false
                     }
                 }
             } else if (liveKeyboardHeightPx <= closedThresholdPx) {
