@@ -1315,14 +1315,7 @@ fun ChatScreen(
                                     }
                                     reactingMessageId = null
                                 },
-                                onBackspaceClick = {
-                                    val targetId = reactingMessageId
-                                    if (targetId != null) {
-                                        ChatEngine.setReaction(context, targetId, "")
-                                        ReactionFrequencyHelper.removeReaction(context, targetId)
-                                    }
-                                    reactingMessageId = null
-                                }
+                                onBackspaceClick = null
                             )
                         }
                     } else if (isEmojiPickerOpen) {
