@@ -278,6 +278,9 @@ fun ChatScreen(
     var viewingSingleStatus by remember { mutableStateOf<StatusItem?>(null) }
 
     var tempCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPreviewMediaUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingPreviewMediaType by rememberSaveable { mutableIntStateOf(1) }
+    var pendingPreviewInitialCaption by rememberSaveable { mutableStateOf("") }
 
     val imeBottom = WindowInsets.ime.getBottom(density)
     val navBarsBottom = WindowInsets.navigationBars.getBottom(density)
@@ -525,26 +528,11 @@ fun ChatScreen(
             val mimeType = context.contentResolver.getType(uri) ?: ""
             val isVideo = mimeType.startsWith("video", ignoreCase = true)
             val mediaType = if (isVideo) 2 else 1
-            val caption = inputTextFieldValue.text.trim()
 
             ChatEngine.setTyping(context, false)
-            ChatEngine.sendMediaMessage(
-                context = context,
-                mediaUri = uri,
-                mediaType = mediaType,
-                caption = caption,
-                replyToId = replyingToMessage?.id,
-                replyToText = replyingToMessage?.text,
-                replyToSenderId = replyingToMessage?.senderId
-            )
-            inputTextFieldValue = TextFieldValue("")
-            replyingToMessage = null
-            editingMessage = null
-            coroutineScope.launch {
-                if (reversedDisplayItems.isNotEmpty()) {
-                    listState.animateScrollToItem(0)
-                }
-            }
+            pendingPreviewMediaType = mediaType
+            pendingPreviewInitialCaption = inputTextFieldValue.text
+            pendingPreviewMediaUriString = uri.toString()
         }
     }
 
@@ -1197,6 +1185,8 @@ fun ChatScreen(
                                 exitSearchMode()
                             }
                             closeEmojiPickerImmediately()
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
                             galleryLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
@@ -1426,5 +1416,45 @@ fun ChatScreen(
             },
             onDismiss = { viewingReactionsMessageId = null }
         )
+
+        val previewUriString = pendingPreviewMediaUriString
+        if (previewUriString != null) {
+            ChatMediaPreview(
+                mediaUri = Uri.parse(previewUriString),
+                mediaType = pendingPreviewMediaType,
+                initialCaption = pendingPreviewInitialCaption,
+                onBackToGallery = {
+                    pendingPreviewMediaUriString = null
+                    pendingPreviewInitialCaption = ""
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    )
+                },
+                onSend = { caption ->
+                    val uri = Uri.parse(previewUriString)
+                    val mediaType = pendingPreviewMediaType
+                    pendingPreviewMediaUriString = null
+                    pendingPreviewInitialCaption = ""
+                    ChatEngine.setTyping(context, false)
+                    ChatEngine.sendMediaMessage(
+                        context = context,
+                        mediaUri = uri,
+                        mediaType = mediaType,
+                        caption = caption.trim(),
+                        replyToId = replyingToMessage?.id,
+                        replyToText = replyingToMessage?.text,
+                        replyToSenderId = replyingToMessage?.senderId
+                    )
+                    inputTextFieldValue = TextFieldValue("")
+                    replyingToMessage = null
+                    editingMessage = null
+                    coroutineScope.launch {
+                        if (reversedDisplayItems.isNotEmpty()) {
+                            listState.animateScrollToItem(0)
+                        }
+                    }
+                }
+            )
+        }
     }
 }
