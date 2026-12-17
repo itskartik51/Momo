@@ -708,7 +708,7 @@ fun ChatScreen(
                         context = context,
                         text = replyText,
                         replyToId = taggedStatusId,
-                        replyToText = statusItem.caption.ifBlank { if (statusItem.mediaType == 2) "Video" else "Photo" },
+                        replyToText = if (statusItem.mediaType == 2) "Video" else "Photo",
                         replyToSenderId = statusItem.senderId
                     )
                 }
