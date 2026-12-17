@@ -282,6 +282,7 @@ fun ChatScreen(
     var pendingPreviewMediaUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingPreviewMediaType by rememberSaveable { mutableIntStateOf(1) }
     var pendingPreviewInitialCaption by rememberSaveable { mutableStateOf("") }
+    var pendingPreviewFromCamera by rememberSaveable { mutableStateOf(false) }
 
     val imeBottom = WindowInsets.ime.getBottom(density)
     val navBarsBottom = WindowInsets.navigationBars.getBottom(density)
@@ -499,25 +500,11 @@ fun ChatScreen(
         if (success) {
             val photoUri = tempCameraUriString?.let { Uri.parse(it) }
             if (photoUri != null) {
-                val caption = inputTextFieldValue.text.trim()
                 ChatEngine.setTyping(context, false)
-                ChatEngine.sendMediaMessage(
-                    context = context,
-                    mediaUri = photoUri,
-                    mediaType = 1,
-                    caption = caption,
-                    replyToId = replyingToMessage?.id,
-                    replyToText = replyingToMessage?.text,
-                    replyToSenderId = replyingToMessage?.senderId
-                )
-                inputTextFieldValue = TextFieldValue("")
-                replyingToMessage = null
-                editingMessage = null
-                coroutineScope.launch {
-                    if (reversedDisplayItems.isNotEmpty()) {
-                        listState.animateScrollToItem(0)
-                    }
-                }
+                pendingPreviewFromCamera = true
+                pendingPreviewMediaType = 1
+                pendingPreviewInitialCaption = inputTextFieldValue.text
+                pendingPreviewMediaUriString = photoUri.toString()
             }
         }
     }
@@ -531,6 +518,7 @@ fun ChatScreen(
             val mediaType = if (isVideo) 2 else 1
 
             ChatEngine.setTyping(context, false)
+            pendingPreviewFromCamera = false
             pendingPreviewMediaType = mediaType
             pendingPreviewInitialCaption = inputTextFieldValue.text
             pendingPreviewMediaUriString = uri.toString()
@@ -1173,6 +1161,8 @@ fun ChatScreen(
                                 exitSearchMode()
                             }
                             closeEmojiPickerImmediately()
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
                             val uri = ChatTool.createCameraCaptureUri(context)
                             tempCameraUriString = uri.toString()
                             cameraLauncher.launch(uri)
@@ -1422,17 +1412,26 @@ fun ChatScreen(
                 mediaType = pendingPreviewMediaType,
                 initialCaption = pendingPreviewInitialCaption,
                 onBackToGallery = {
+                    val fromCamera = pendingPreviewFromCamera
                     pendingPreviewMediaUriString = null
                     pendingPreviewInitialCaption = ""
-                    galleryLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                    )
+                    pendingPreviewFromCamera = false
+                    if (fromCamera) {
+                        val uri = ChatTool.createCameraCaptureUri(context)
+                        tempCameraUriString = uri.toString()
+                        cameraLauncher.launch(uri)
+                    } else {
+                        galleryLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    }
                 },
                 onSend = { caption ->
                     val uri = Uri.parse(previewUriString)
                     val mediaType = pendingPreviewMediaType
                     pendingPreviewMediaUriString = null
                     pendingPreviewInitialCaption = ""
+                    pendingPreviewFromCamera = false
                     ChatEngine.setTyping(context, false)
                     ChatEngine.sendMediaMessage(
                         context = context,
