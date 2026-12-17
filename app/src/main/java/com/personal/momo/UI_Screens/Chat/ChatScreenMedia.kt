@@ -373,6 +373,7 @@ internal fun MediaBubbleMessageContent(
         PrefPlayer(
             mediaFile = mediaFile!!,
             isVideo = message.mediaType == 2,
+            caption = message.text,
             onDismiss = { showPrefPlayer = false }
         )
     }
