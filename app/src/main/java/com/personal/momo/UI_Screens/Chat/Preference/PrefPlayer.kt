@@ -1,7 +1,11 @@
 package com.personal.momo.UI_Screens.Chat.Preference
 
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -50,11 +56,17 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -118,6 +130,7 @@ fun PrefPlayer(
     mediaPath: String? = null,
     mediaFile: File? = null,
     isVideo: Boolean = false,
+    caption: String? = null,
     onDismiss: () -> Unit
 ) {
     BackHandler {
@@ -140,6 +153,10 @@ fun PrefPlayer(
         }
     }
 
+    val cleanCaption = remember(caption) {
+        caption?.trim().orEmpty()
+    }
+
     var areControlsVisible by remember { mutableStateOf(true) }
 
     Dialog(
@@ -151,6 +168,41 @@ fun PrefPlayer(
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+                dialogWindow.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                dialogWindow.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+                dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
+                dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+                dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                @Suppress("DEPRECATION")
+                dialogWindow.statusBarColor = AndroidColor.TRANSPARENT
+                @Suppress("DEPRECATION")
+                dialogWindow.navigationBarColor = AndroidColor.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    dialogWindow.isNavigationBarContrastEnforced = false
+                    dialogWindow.isStatusBarContrastEnforced = false
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val attrs = dialogWindow.attributes
+                    if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                        attrs.layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        dialogWindow.attributes = attrs
+                    }
+                }
+                val controller = WindowCompat.getInsetsController(dialogWindow, dialogView)
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -159,6 +211,7 @@ fun PrefPlayer(
             if (isVideo) {
                 VideoPlayerContent(
                     uri = resolvedUri,
+                    caption = cleanCaption,
                     controlsVisible = areControlsVisible,
                     onToggleControls = { areControlsVisible = !areControlsVisible }
                 )
@@ -167,6 +220,36 @@ fun PrefPlayer(
                     mediaTarget = resolvedUri ?: mediaPath ?: mediaFile,
                     onToggleControls = { areControlsVisible = !areControlsVisible }
                 )
+
+                if (cleanCaption.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = areControlsVisible,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .navigationBarsPadding()
+                                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp)
+                        ) {
+                            Text(
+                                text = cleanCaption,
+                                fontSize = 14.5.sp,
+                                lineHeight = 20.sp,
+                                color = Color.White.copy(alpha = 0.94f),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
             }
 
             AnimatedVisibility(
@@ -280,6 +363,7 @@ private fun PhotoViewerContent(
 @Composable
 private fun VideoPlayerContent(
     uri: Uri?,
+    caption: String,
     controlsVisible: Boolean,
     onToggleControls: () -> Unit
 ) {
@@ -419,8 +503,30 @@ private fun VideoPlayerContent(
                     .fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.65f))
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 12.dp)
+                    .padding(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = if (caption.isNotEmpty()) 12.dp else 10.dp,
+                        bottom = 8.dp
+                    )
             ) {
+                if (caption.isNotEmpty()) {
+                    Text(
+                        text = caption,
+                        fontSize = 14.5.sp,
+                        lineHeight = 20.sp,
+                        color = Color.White.copy(alpha = 0.94f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
