@@ -799,6 +799,14 @@ fun ChatScreen(
             }
         }
 
+        // Match WhatsApp's resting input bar height on gesture navigation while keeping 3-button nav safe
+        val isGestureNav = navBarsBottom in 1..with(density) { 36.dp.roundToPx() }
+        val restingBottomPx = if (isGestureNav) {
+            (navBarsBottom - with(density) { 10.dp.roundToPx() }).coerceAtLeast(with(density) { 10.dp.roundToPx() })
+        } else {
+            navBarsBottom
+        }
+
         // Synchronous height lock: osShrink + bottomSpace = cachedKeyboardHeight on every single frame
         val isPanelActive = reactingMessageId != null || isEmojiPickerOpen
         val bottomSpacePx = if (isPanelActive) {
@@ -808,7 +816,7 @@ fun ChatScreen(
                 maxOf(cachedKeyboardHeightPx, imeBottom)
             }
         } else {
-            maxOf(imeBottom, navBarsBottom)
+            maxOf(imeBottom, restingBottomPx)
         }
         val bottomSpaceDp = with(density) { bottomSpacePx.toDp() }
 
@@ -975,7 +983,7 @@ fun ChatScreen(
                             focusManager.clearFocus()
                             keyboardController?.hide()
                         },
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 6.dp),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 0.dp),
                     verticalArrangement = Arrangement.Bottom
                 ) {
                     item(key = "partner_typing_indicator") {
@@ -1046,6 +1054,7 @@ fun ChatScreen(
                                 isFirstInSenderGroup = displayItem.isFirstInSenderGroup,
                                 isLastInGroup = displayItem.isLastInGroup,
                                 isLastInSenderGroup = displayItem.isLastInSenderGroup,
+                                isBottomMostMessage = (index == 0 && !partnerPresence.isTyping),
                                 myCode = myCode,
                                 partnerDisplayName = partnerDisplayName,
                                 onToggleSelect = { id ->
