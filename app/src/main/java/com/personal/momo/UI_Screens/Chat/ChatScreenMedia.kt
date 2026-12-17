@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -52,6 +53,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
@@ -285,7 +288,7 @@ internal fun MediaBubbleMessageContent(
     searchQuery: String = "",
     onToggleSelect: (String) -> Unit,
     onReplyClick: (String) -> Unit,
-    onDoubleTapReact: (String) -> Unit = {}
+    onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -294,6 +297,8 @@ internal fun MediaBubbleMessageContent(
 
     val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
     val currentOnDoubleTapReact by rememberUpdatedState(onDoubleTapReact)
+
+    var mediaBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     var mediaFile by remember(message.id, message.localPath, message.status) {
         val path = message.localPath
@@ -434,6 +439,7 @@ internal fun MediaBubbleMessageContent(
                 .aspectRatio(mediaAspectRatio)
                 .clip(innerMediaClipShape)
                 .background(Color.Black.copy(alpha = 0.28f))
+                .onGloballyPositioned { mediaBoxCoords = it }
                 .pointerInput(message.id, isSelectionMode) {
                     detectChatTapGestures(
                         isSelectionMode = isSelectionMode,
@@ -448,7 +454,10 @@ internal fun MediaBubbleMessageContent(
                             }
                         },
                         onDoubleTap = if (!isSelectionMode) {
-                            { currentOnDoubleTapReact(message.id) }
+                            { tapOffset ->
+                                val windowOffset = mediaBoxCoords?.localToWindow(tapOffset) ?: tapOffset
+                                currentOnDoubleTapReact(message.id, windowOffset)
+                            }
                         } else {
                             null
                         }
