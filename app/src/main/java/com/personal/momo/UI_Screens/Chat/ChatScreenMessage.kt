@@ -1380,12 +1380,7 @@ private fun BubbleMessageContent(
 
     val statusQuoteCaption = remember(replyToStatus, message.replyToText) {
         if (replyToStatus != null) {
-            val typeIcon = if (replyToStatus.mediaType == 2) "🎥" else "📷"
-            if (replyToStatus.caption.isNotBlank()) {
-                "$typeIcon ${replyToStatus.caption}"
-            } else {
-                if (replyToStatus.mediaType == 2) "🎥 Video" else "📷 Photo"
-            }
+            if (replyToStatus.mediaType == 2) "🎥 Video" else "📷 Photo"
         } else {
             message.replyToText.orEmpty().ifBlank { "📷 Status" }
         }
