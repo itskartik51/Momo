@@ -1075,21 +1075,58 @@ private fun FloatingEmojiContent(
 }
 
 @Composable
-private fun BubbleMessageContent(
-    message: ChatMessage,
-    replyToMessage: ChatMessage?,
-    replyToStatus: StatusItem? = null,
-    isStatusReply: Boolean = false,
+internal fun MessageTimestampRow(
+    formattedTime: String,
     isOutgoing: Boolean,
-    isSelectionMode: Boolean = false,
-    searchQuery: String = "",
+    status: Int,
+    modifier: Modifier = Modifier
+) {
+    val timeColor = if (isOutgoing) {
+        Color.White.copy(alpha = 0.82f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = formattedTime,
+            fontSize = 11.5.sp,
+            color = timeColor,
+            style = TextStyle(
+                platformStyle = PlatformTextStyle(includeFontPadding = false)
+            )
+        )
+
+        if (isOutgoing) {
+            BubbleStatusTicks(status = status)
+        }
+    }
+}
+
+@Composable
+internal fun SmartMessageContentLayout(
+    message: ChatMessage,
+    isOutgoing: Boolean,
+    isSelectionMode: Boolean,
+    searchQuery: String,
     isLastInGroup: Boolean,
     formattedTime: String,
-    myCode: Int,
-    partnerDisplayName: String,
-    onToggleSelect: (String) -> Unit = {},
-    onReplyClick: (String) -> Unit,
-    onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> }
+    onToggleSelect: (String) -> Unit,
+    onDoubleTapReact: (String, Offset) -> Unit,
+    modifier: Modifier = Modifier,
+    padStart: Dp = 13.dp,
+    padEnd: Dp = 13.dp,
+    padTop: Dp = 8.dp,
+    padBottom: Dp = 8.dp,
+    timePadEnd: Dp = 12.dp,
+    timePadBottom: Dp = 6.5.dp,
+    horizontalGap: Dp = 8.dp,
+    fillMaxWidth: Boolean = false,
+    quoteContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -1116,81 +1153,13 @@ private fun BubbleMessageContent(
         )
     }
 
-    val timeColor = if (isOutgoing)
-        Color.White.copy(alpha = 0.82f)
-    else
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-
-    val hasReply = (replyToMessage != null) || isStatusReply
-
-    val statusQuoteTitle = remember(replyToStatus, myCode, partnerDisplayName, isOutgoing) {
-        if (replyToStatus != null) {
-            val ownerName = if (replyToStatus.senderId == myCode) "You" else partnerDisplayName
-            "$ownerName • Status"
-        } else {
-            if (isOutgoing) "$partnerDisplayName • Status" else "You • Status"
-        }
-    }
-
-    val statusQuoteAccentColor = remember(replyToStatus, myCode, isOutgoing) {
-        if (replyToStatus != null) {
-            if (replyToStatus.senderId == myCode) GlowingPinkAccent else AquaMintColor
-        } else {
-            if (isOutgoing) AquaMintColor else GlowingPinkAccent
-        }
-    }
-
-    val statusQuoteCaption = remember(replyToStatus, message.replyToText) {
-        if (replyToStatus != null) {
-            val typeIcon = if (replyToStatus.mediaType == 2) "🎥" else "📷"
-            if (replyToStatus.caption.isNotBlank()) {
-                "$typeIcon ${replyToStatus.caption}"
-            } else {
-                if (replyToStatus.mediaType == 2) "🎥 Video" else "📷 Photo"
-            }
-        } else {
-            message.replyToText.orEmpty().ifBlank { "📷 Status" }
-        }
-    }
+    val hasReply = quoteContent != null
 
     Layout(
+        modifier = modifier,
         content = {
-            if (isStatusReply) {
-                StatusReplySnippet(
-                    title = statusQuoteTitle,
-                    caption = statusQuoteCaption,
-                    accentColor = statusQuoteAccentColor,
-                    isOutgoing = isOutgoing,
-                    isSelectionMode = isSelectionMode,
-                    onClick = {
-                        if (isSelectionMode) {
-                            onToggleSelect(message.id)
-                        } else {
-                            onReplyClick(message.replyToId ?: replyToStatus?.id.orEmpty())
-                        }
-                    },
-                    onLongPress = {
-                        onToggleSelect(message.id)
-                    }
-                )
-            } else if (replyToMessage != null) {
-                QuotedReplySnippet(
-                    replyMessage = replyToMessage,
-                    myCode = myCode,
-                    partnerDisplayName = partnerDisplayName,
-                    isOutgoing = isOutgoing,
-                    isSelectionMode = isSelectionMode,
-                    onReplyClick = { replyId ->
-                        if (isSelectionMode) {
-                            onToggleSelect(message.id)
-                        } else {
-                            onReplyClick(replyId)
-                        }
-                    },
-                    onLongPress = {
-                        onToggleSelect(message.id)
-                    }
-                )
+            if (quoteContent != null) {
+                quoteContent()
             }
 
             Text(
@@ -1252,37 +1221,25 @@ private fun BubbleMessageContent(
             )
 
             if (isLastInGroup) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = formattedTime,
-                        fontSize = 11.5.sp,
-                        color = timeColor,
-                        style = TextStyle(
-                            platformStyle = PlatformTextStyle(includeFontPadding = false)
-                        )
-                    )
-
-                    if (isOutgoing) {
-                        BubbleStatusTicks(status = message.status)
-                    }
-                }
+                MessageTimestampRow(
+                    formattedTime = formattedTime,
+                    isOutgoing = isOutgoing,
+                    status = message.status
+                )
             }
         }
     ) { measurables, constraints ->
-        val bubblePadStart = 13.dp.roundToPx()
-        val bubblePadEnd = 13.dp.roundToPx()
-        val bubblePadTop = if (hasReply) 6.dp.roundToPx() else 8.dp.roundToPx()
-        val bubblePadBottom = 8.dp.roundToPx()
+        val bubblePadStart = padStart.roundToPx()
+        val bubblePadEnd = padEnd.roundToPx()
+        val bubblePadTop = padTop.roundToPx()
+        val bubblePadBottom = padBottom.roundToPx()
 
         val quoteMargin = 6.dp.roundToPx()
         val quoteSpacing = 5.5.dp.roundToPx()
 
-        val timePadEnd = 12.dp.roundToPx()
-        val timePadBottom = 6.5.dp.roundToPx()
-        val horizontalGap = 8.dp.roundToPx()
+        val timePadEndPx = timePadEnd.roundToPx()
+        val timePadBottomPx = timePadBottom.roundToPx()
+        val horizontalGapPx = horizontalGap.roundToPx()
 
         val maxTextWidth = (constraints.maxWidth - bubblePadStart - bubblePadEnd).coerceAtLeast(0)
         val maxQuoteWidth = (constraints.maxWidth - quoteMargin * 2).coerceAtLeast(0)
@@ -1300,24 +1257,32 @@ private fun BubbleMessageContent(
             constraints.copy(minWidth = 0, minHeight = 0)
         )
 
-        val lineCount = textLayoutResult?.lineCount ?: 1
-        val lastLine = lineCount - 1
-        val lastLineRight = textLayoutResult?.getLineRight(lastLine)?.toInt() ?: textPlaceable.width
+        val validLayout = textLayoutResult?.takeIf {
+            it.lineCount > 0 &&
+                it.layoutInput.text.text == message.text &&
+                it.layoutInput.constraints.maxWidth == maxTextWidth
+        }
+        val lastLineRight = if (validLayout != null) {
+            validLayout.getLineRight(validLayout.lineCount - 1).toInt()
+        } else {
+            textPlaceable.width
+        }
 
         val timeWidth = timePlaceable?.width ?: 0
         val timeHeight = timePlaceable?.height ?: 0
 
-        val inlineWidthNeeded = bubblePadStart + lastLineRight + horizontalGap + timeWidth + timePadEnd
+        val inlineWidthNeeded = bubblePadStart + lastLineRight + horizontalGapPx + timeWidth + timePadEndPx
         val canFitInline = timePlaceable == null || inlineWidthNeeded <= constraints.maxWidth
 
         val textNeededWidth = if (canFitInline) {
             maxOf(textPlaceable.width, (inlineWidthNeeded - bubblePadStart - bubblePadEnd).coerceAtLeast(0))
         } else {
-            maxOf(textPlaceable.width, (timeWidth + timePadEnd - bubblePadEnd).coerceAtLeast(0))
+            maxOf(textPlaceable.width, (timeWidth + timePadEndPx - bubblePadEnd).coerceAtLeast(0))
         }
 
         val desiredQuoteWidth = if (hasReply) {
-            val minQuoteWidth = (textNeededWidth + bubblePadStart + bubblePadEnd - quoteMargin * 2).coerceAtLeast(150.dp.roundToPx())
+            val minQuoteWidth = (textNeededWidth + bubblePadStart + bubblePadEnd - quoteMargin * 2)
+                .coerceAtLeast(150.dp.roundToPx())
             minOf(minQuoteWidth, maxQuoteWidth)
         } else 0
 
@@ -1339,7 +1304,7 @@ private fun BubbleMessageContent(
         }
 
         if (timePlaceable == null) {
-            val totalWidth = baseBubbleWidth
+            val totalWidth = if (fillMaxWidth) constraints.maxWidth else baseBubbleWidth
             val totalHeight = bubblePadTop + quoteHeight + textPlaceable.height + bubblePadBottom
 
             layout(totalWidth, totalHeight) {
@@ -1347,34 +1312,150 @@ private fun BubbleMessageContent(
                 textPlaceable.placeRelative(bubblePadStart, bubblePadTop + quoteHeight)
             }
         } else if (canFitInline) {
-            val totalWidth = maxOf(baseBubbleWidth, inlineWidthNeeded)
+            val computedWidth = maxOf(baseBubbleWidth, inlineWidthNeeded)
+            val totalWidth = if (fillMaxWidth) constraints.maxWidth else computedWidth
             val totalHeight = bubblePadTop + quoteHeight + textPlaceable.height + bubblePadBottom
 
             layout(totalWidth, totalHeight) {
                 quotePlaceable?.placeRelative(quoteMargin, bubblePadTop)
                 textPlaceable.placeRelative(bubblePadStart, bubblePadTop + quoteHeight)
 
-                val timeX = totalWidth - timeWidth - timePadEnd
-                val timeY = totalHeight - timeHeight - timePadBottom
+                val timeX = totalWidth - timeWidth - timePadEndPx
+                val timeY = totalHeight - timeHeight - timePadBottomPx
                 timePlaceable.placeRelative(timeX, timeY)
             }
         } else {
-            val minTimeWidth = bubblePadStart + timeWidth + timePadEnd
-            val totalWidth = maxOf(baseBubbleWidth, minTimeWidth)
+            val minTimeWidth = bubblePadStart + timeWidth + timePadEndPx
+            val computedWidth = maxOf(baseBubbleWidth, minTimeWidth)
+            val totalWidth = if (fillMaxWidth) constraints.maxWidth else computedWidth
 
-            val extraBottomSpace = (timeHeight - (bubblePadBottom - timePadBottom)).coerceAtLeast(0) + 4.dp.roundToPx()
+            val extraBottomSpace = (timeHeight - (bubblePadBottom - timePadBottomPx)).coerceAtLeast(0) + 4.dp.roundToPx()
             val totalHeight = bubblePadTop + quoteHeight + textPlaceable.height + bubblePadBottom + extraBottomSpace
 
             layout(totalWidth, totalHeight) {
                 quotePlaceable?.placeRelative(quoteMargin, bubblePadTop)
                 textPlaceable.placeRelative(bubblePadStart, bubblePadTop + quoteHeight)
 
-                val timeX = totalWidth - timeWidth - timePadEnd
-                val timeY = totalHeight - timeHeight - timePadBottom
+                val timeX = totalWidth - timeWidth - timePadEndPx
+                val timeY = totalHeight - timeHeight - timePadBottomPx
                 timePlaceable.placeRelative(timeX, timeY)
             }
         }
     }
+}
+
+@Composable
+private fun BubbleMessageContent(
+    message: ChatMessage,
+    replyToMessage: ChatMessage?,
+    replyToStatus: StatusItem? = null,
+    isStatusReply: Boolean = false,
+    isOutgoing: Boolean,
+    isSelectionMode: Boolean = false,
+    searchQuery: String = "",
+    isLastInGroup: Boolean,
+    formattedTime: String,
+    myCode: Int,
+    partnerDisplayName: String,
+    onToggleSelect: (String) -> Unit = {},
+    onReplyClick: (String) -> Unit,
+    onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> }
+) {
+    val statusQuoteTitle = remember(replyToStatus, myCode, partnerDisplayName, isOutgoing) {
+        if (replyToStatus != null) {
+            val ownerName = if (replyToStatus.senderId == myCode) "You" else partnerDisplayName
+            "$ownerName • Status"
+        } else {
+            if (isOutgoing) "$partnerDisplayName • Status" else "You • Status"
+        }
+    }
+
+    val statusQuoteAccentColor = remember(replyToStatus, myCode, isOutgoing) {
+        if (replyToStatus != null) {
+            if (replyToStatus.senderId == myCode) GlowingPinkAccent else AquaMintColor
+        } else {
+            if (isOutgoing) AquaMintColor else GlowingPinkAccent
+        }
+    }
+
+    val statusQuoteCaption = remember(replyToStatus, message.replyToText) {
+        if (replyToStatus != null) {
+            val typeIcon = if (replyToStatus.mediaType == 2) "🎥" else "📷"
+            if (replyToStatus.caption.isNotBlank()) {
+                "$typeIcon ${replyToStatus.caption}"
+            } else {
+                if (replyToStatus.mediaType == 2) "🎥 Video" else "📷 Photo"
+            }
+        } else {
+            message.replyToText.orEmpty().ifBlank { "📷 Status" }
+        }
+    }
+
+    val quoteContent: (@Composable () -> Unit)? = when {
+        isStatusReply -> {
+            {
+                StatusReplySnippet(
+                    title = statusQuoteTitle,
+                    caption = statusQuoteCaption,
+                    accentColor = statusQuoteAccentColor,
+                    isOutgoing = isOutgoing,
+                    isSelectionMode = isSelectionMode,
+                    onClick = {
+                        if (isSelectionMode) {
+                            onToggleSelect(message.id)
+                        } else {
+                            onReplyClick(message.replyToId ?: replyToStatus?.id.orEmpty())
+                        }
+                    },
+                    onLongPress = {
+                        onToggleSelect(message.id)
+                    }
+                )
+            }
+        }
+        replyToMessage != null -> {
+            {
+                QuotedReplySnippet(
+                    replyMessage = replyToMessage,
+                    myCode = myCode,
+                    partnerDisplayName = partnerDisplayName,
+                    isOutgoing = isOutgoing,
+                    isSelectionMode = isSelectionMode,
+                    onReplyClick = { replyId ->
+                        if (isSelectionMode) {
+                            onToggleSelect(message.id)
+                        } else {
+                            onReplyClick(replyId)
+                        }
+                    },
+                    onLongPress = {
+                        onToggleSelect(message.id)
+                    }
+                )
+            }
+        }
+        else -> null
+    }
+
+    SmartMessageContentLayout(
+        message = message,
+        isOutgoing = isOutgoing,
+        isSelectionMode = isSelectionMode,
+        searchQuery = searchQuery,
+        isLastInGroup = isLastInGroup,
+        formattedTime = formattedTime,
+        onToggleSelect = onToggleSelect,
+        onDoubleTapReact = onDoubleTapReact,
+        padStart = 13.dp,
+        padEnd = 13.dp,
+        padTop = if (quoteContent != null) 6.dp else 8.dp,
+        padBottom = 8.dp,
+        timePadEnd = 12.dp,
+        timePadBottom = 6.5.dp,
+        horizontalGap = 8.dp,
+        fillMaxWidth = false,
+        quoteContent = quoteContent
+    )
 }
 
 private fun buildSmartMessageAnnotatedString(
