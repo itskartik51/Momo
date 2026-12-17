@@ -30,7 +30,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,12 +71,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -331,15 +329,26 @@ internal fun MessageBubbleRow(
     onDoubleTapReact: (String) -> Unit = {},
     onReactionBadgeClick: (ChatMessage) -> Unit = {}
 ) {
-    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
+
+    val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
+    val currentOnSwipeToReply by rememberUpdatedState(onSwipeToReply)
+    val currentOnDoubleTapReact by rememberUpdatedState(onDoubleTapReact)
+    val currentOnReactionBadgeClick by rememberUpdatedState(onReactionBadgeClick)
 
     val triggerThresholdPx = with(density) { 45.dp.toPx() }
     val entrySlideOffsetPx = with(density) { 10.dp.toPx() }
 
     val offsetX = remember { Animatable(0f) }
     var isTriggered by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSelectionMode) {
+        if (isSelectionMode && offsetX.value != 0f) {
+            offsetX.snapTo(0f)
+            isTriggered = false
+        }
+    }
 
     // Frame-0 WhatsApp-style corner pop-in animation (spring scale + fade from bottom corner)
     val entryProgress = remember(message.id) {
@@ -373,7 +382,7 @@ internal fun MessageBubbleRow(
     val selectionAlpha by animateFloatAsState(
         targetValue = if (isSelected) 0.20f else 0f,
         animationSpec = tween(
-            durationMillis = if (isSelected) 100 else 120,
+            durationMillis = if (isSelected) 60 else 80,
             easing = FastOutSlowInEasing
         ),
         label = "selectionAlphaAnimation"
@@ -460,7 +469,6 @@ internal fun MessageBubbleRow(
                                 }
                                 if (newRaw >= triggerThresholdPx && !isTriggered) {
                                     isTriggered = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 } else if (newRaw < triggerThresholdPx && isTriggered) {
                                     isTriggered = false
                                 }
@@ -470,7 +478,7 @@ internal fun MessageBubbleRow(
                         if (isHorizontalDrag) {
                             val wasTriggered = isTriggered
                             if (wasTriggered) {
-                                onSwipeToReply(message)
+                                currentOnSwipeToReply(message)
                             }
                             coroutineScope.launch {
                                 offsetX.animateTo(
@@ -487,20 +495,20 @@ internal fun MessageBubbleRow(
                 }
             }
             .pointerInput(message.id, isSelectionMode) {
-                detectTapGestures(
+                detectChatTapGestures(
+                    isSelectionMode = isSelectionMode,
                     onLongPress = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleSelect(message.id)
+                        currentOnToggleSelect(message.id)
                     },
                     onTap = {
                         if (isSelectionMode) {
-                            onToggleSelect(message.id)
+                            currentOnToggleSelect(message.id)
                         }
                     },
-                    onDoubleTap = {
-                        if (!isSelectionMode) {
-                            onDoubleTapReact(message.id)
-                        }
+                    onDoubleTap = if (!isSelectionMode) {
+                        { currentOnDoubleTapReact(message.id) }
+                    } else {
+                        null
                     }
                 )
             }
@@ -604,6 +612,8 @@ internal fun MessageBubbleRow(
                         formattedTime = formattedTime,
                         myCode = myCode,
                         partnerDisplayName = partnerDisplayName,
+                        isSelectionMode = isSelectionMode,
+                        onToggleSelect = onToggleSelect,
                         onReplyClick = onReplyClick
                     )
 
@@ -618,9 +628,21 @@ internal fun MessageBubbleRow(
                                     x = if (isOutgoing) (-14).dp else 14.dp,
                                     y = 17.dp
                                 )
-                                .bounceClick(scaleDown = 0.90f) {
-                                    onReactionBadgeClick(message)
-                                }
+                                .then(
+                                    if (isSelectionMode) {
+                                        Modifier.pointerInput(message.id, true) {
+                                            detectChatTapGestures(
+                                                isSelectionMode = true,
+                                                onTap = { currentOnToggleSelect(message.id) },
+                                                onLongPress = { currentOnToggleSelect(message.id) }
+                                            )
+                                        }
+                                    } else {
+                                        Modifier.bounceClick(scaleDown = 0.90f) {
+                                            currentOnReactionBadgeClick(message)
+                                        }
+                                    }
+                                )
                         )
                     }
                 }
@@ -708,9 +730,21 @@ internal fun MessageBubbleRow(
                                     x = if (isOutgoing) (-14).dp else (if (isFirstInSenderGroup) 18.dp else 12.dp),
                                     y = 17.dp
                                 )
-                                .bounceClick(scaleDown = 0.90f) {
-                                    onReactionBadgeClick(message)
-                                }
+                                .then(
+                                    if (isSelectionMode) {
+                                        Modifier.pointerInput(message.id, true) {
+                                            detectChatTapGestures(
+                                                isSelectionMode = true,
+                                                onTap = { currentOnToggleSelect(message.id) },
+                                                onLongPress = { currentOnToggleSelect(message.id) }
+                                            )
+                                        }
+                                    } else {
+                                        Modifier.bounceClick(scaleDown = 0.90f) {
+                                            currentOnReactionBadgeClick(message)
+                                        }
+                                    }
+                                )
                         )
                     }
                 }
@@ -802,8 +836,12 @@ internal fun StatusReplySnippet(
     caption: String,
     accentColor: Color,
     isOutgoing: Boolean,
-    onClick: () -> Unit
+    isSelectionMode: Boolean = false,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit = {}
 ) {
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
     val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     val containerBg = if (isOutgoing) {
         OutgoingDeepRoseBg
@@ -822,9 +860,11 @@ internal fun StatusReplySnippet(
         modifier = Modifier
             .clip(RoundedCornerShape(11.dp))
             .background(containerBg)
-            .pointerInput(title, caption) {
-                detectTapGestures(
-                    onTap = { onClick() }
+            .pointerInput(title, caption, isSelectionMode) {
+                detectChatTapGestures(
+                    isSelectionMode = isSelectionMode,
+                    onTap = { currentOnClick() },
+                    onLongPress = { currentOnLongPress() }
                 )
             }
             .height(IntrinsicSize.Min),
@@ -955,8 +995,10 @@ private fun BubbleMessageContent(
     onDoubleTapReact: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
+    val currentOnDoubleTapReact by rememberUpdatedState(onDoubleTapReact)
 
     var textLayoutResult by remember(message.id, message.text, searchQuery) {
         mutableStateOf<TextLayoutResult?>(null)
@@ -1021,7 +1063,17 @@ private fun BubbleMessageContent(
                     caption = statusQuoteCaption,
                     accentColor = statusQuoteAccentColor,
                     isOutgoing = isOutgoing,
-                    onClick = { onReplyClick(message.replyToId ?: replyToStatus?.id.orEmpty()) }
+                    isSelectionMode = isSelectionMode,
+                    onClick = {
+                        if (isSelectionMode) {
+                            onToggleSelect(message.id)
+                        } else {
+                            onReplyClick(message.replyToId ?: replyToStatus?.id.orEmpty())
+                        }
+                    },
+                    onLongPress = {
+                        onToggleSelect(message.id)
+                    }
                 )
             } else if (replyToMessage != null) {
                 QuotedReplySnippet(
@@ -1029,7 +1081,17 @@ private fun BubbleMessageContent(
                     myCode = myCode,
                     partnerDisplayName = partnerDisplayName,
                     isOutgoing = isOutgoing,
-                    onReplyClick = onReplyClick
+                    isSelectionMode = isSelectionMode,
+                    onReplyClick = { replyId ->
+                        if (isSelectionMode) {
+                            onToggleSelect(message.id)
+                        } else {
+                            onReplyClick(replyId)
+                        }
+                    },
+                    onLongPress = {
+                        onToggleSelect(message.id)
+                    }
                 )
             }
 
@@ -1042,47 +1104,43 @@ private fun BubbleMessageContent(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 ),
                 modifier = Modifier.pointerInput(message.id, annotatedMessageText, isSelectionMode) {
-                    detectTapGestures(
+                    detectChatTapGestures(
+                        isSelectionMode = isSelectionMode,
                         onLongPress = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onToggleSelect(message.id)
+                            currentOnToggleSelect(message.id)
                         },
-                        onDoubleTap = {
-                            if (!isSelectionMode) {
-                                onDoubleTapReact(message.id)
-                            }
+                        onDoubleTap = if (!isSelectionMode) {
+                            { currentOnDoubleTapReact(message.id) }
+                        } else {
+                            null
                         },
                         onTap = { tapOffset ->
                             if (isSelectionMode) {
-                                onToggleSelect(message.id)
-                                return@detectTapGestures
-                            }
+                                currentOnToggleSelect(message.id)
+                            } else {
+                                val layout = textLayoutResult
+                                if (layout != null) {
+                                    val charOffset = layout.getOffsetForPosition(tapOffset)
 
-                            val layout = textLayoutResult ?: return@detectTapGestures
-                            val charOffset = layout.getOffsetForPosition(tapOffset)
+                                    val urlHit = annotatedMessageText
+                                        .getStringAnnotations(tag = TAG_URL, start = charOffset, end = charOffset)
+                                        .firstOrNull()
+                                    val mobileHit = annotatedMessageText
+                                        .getStringAnnotations(tag = TAG_MOBILE, start = charOffset, end = charOffset)
+                                        .firstOrNull()
+                                    val plainNumberHit = annotatedMessageText
+                                        .getStringAnnotations(tag = TAG_NUMBER, start = charOffset, end = charOffset)
+                                        .firstOrNull()
 
-                            val urlHit = annotatedMessageText
-                                .getStringAnnotations(tag = TAG_URL, start = charOffset, end = charOffset)
-                                .firstOrNull()
-                            if (urlHit != null) {
-                                openExternalUrl(context, urlHit.item)
-                                return@detectTapGestures
-                            }
-
-                            val mobileHit = annotatedMessageText
-                                .getStringAnnotations(tag = TAG_MOBILE, start = charOffset, end = charOffset)
-                                .firstOrNull()
-                            if (mobileHit != null) {
-                                copyTextSilently(context, mobileHit.item)
-                                openPhoneDialer(context, mobileHit.item)
-                                return@detectTapGestures
-                            }
-
-                            val plainNumberHit = annotatedMessageText
-                                .getStringAnnotations(tag = TAG_NUMBER, start = charOffset, end = charOffset)
-                                .firstOrNull()
-                            if (plainNumberHit != null) {
-                                copyTextWithFeedback(context, plainNumberHit.item)
+                                    if (urlHit != null) {
+                                        openExternalUrl(context, urlHit.item)
+                                    } else if (mobileHit != null) {
+                                        copyTextSilently(context, mobileHit.item)
+                                        openPhoneDialer(context, mobileHit.item)
+                                    } else if (plainNumberHit != null) {
+                                        copyTextWithFeedback(context, plainNumberHit.item)
+                                    }
+                                }
                             }
                         }
                     )
