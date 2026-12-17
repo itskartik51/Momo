@@ -295,6 +295,45 @@ fun ChatScreen(
         isEmojiPickerOpen = false
     }
 
+    fun exitSearchMode() {
+        searchJob?.cancel()
+        isSearchMode = false
+        searchQuery = ""
+        currentMatchIndex = 0
+        matchingMessageIds = emptyList()
+        fallbackSearchMessageId = null
+        highlightTimerJob?.cancel()
+        highlightedMessageId = null
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
+
+    fun toggleSelection(id: String) {
+        if (isSearchMode) {
+            exitSearchMode()
+        }
+        if (reactingMessageId != null) {
+            reactingMessageId = null
+        }
+        if (viewingReactionsMessage != null) {
+            viewingReactionsMessage = null
+        }
+        if (isEmojiPickerOpen) {
+            closeEmojiPickerImmediately()
+        }
+        selectedMessageIds = ChatTool.toggleMessageSelection(selectedMessageIds, id)
+    }
+
+    fun clearStaleBarsForDeleted(deletedIds: Set<String>) {
+        if (replyingToMessage?.id in deletedIds) {
+            replyingToMessage = null
+        }
+        if (editingMessage?.id in deletedIds) {
+            editingMessage = null
+            inputTextFieldValue = TextFieldValue("")
+        }
+    }
+
     fun scrollToAndHighlightMessage(targetMessageId: String, forceScrollEvenIfVisible: Boolean = false) {
         coroutineScope.launch {
             val loaded = ChatRepository.ensureMessageLoadedInWindow(context, targetMessageId)
@@ -325,19 +364,6 @@ fun ChatScreen(
                 }
             }
         }
-    }
-
-    fun exitSearchMode() {
-        searchJob?.cancel()
-        isSearchMode = false
-        searchQuery = ""
-        currentMatchIndex = 0
-        matchingMessageIds = emptyList()
-        fallbackSearchMessageId = null
-        highlightTimerJob?.cancel()
-        highlightedMessageId = null
-        focusManager.clearFocus()
-        keyboardController?.hide()
     }
 
     val stickyTopDateLabel by remember(reversedDisplayItems, density) {
@@ -607,6 +633,7 @@ fun ChatScreen(
                 val targets = selectedMessageIds
                 selectedMessageIds = emptySet()
                 showDeleteDialog = false
+                clearStaleBarsForDeleted(targets)
                 coroutineScope.launch {
                     ChatRepository.deleteMessages(context, targets)
                 }
@@ -615,6 +642,7 @@ fun ChatScreen(
                 val targets = selectedMessageIds
                 selectedMessageIds = emptySet()
                 showDeleteDialog = false
+                clearStaleBarsForDeleted(targets)
                 ChatEngine.unsendMessages(context, targets)
             }
         )
@@ -963,60 +991,65 @@ fun ChatScreen(
                                 myCode = myCode,
                                 partnerDisplayName = partnerDisplayName,
                                 onToggleSelect = { id ->
-                                    if (isSearchMode) {
-                                        exitSearchMode()
-                                    }
-                                    selectedMessageIds = if (selectedMessageIds.contains(id)) {
-                                        selectedMessageIds - id
-                                    } else {
-                                        selectedMessageIds + id
-                                    }
+                                    toggleSelection(id)
                                 },
                                 onSwipeToReply = { targetMsg ->
-                                    if (isSearchMode) {
-                                        exitSearchMode()
+                                    if (!isSelectionMode) {
+                                        if (isSearchMode) {
+                                            exitSearchMode()
+                                        }
+                                        editingMessage = null
+                                        replyingToMessage = targetMsg
                                     }
-                                    editingMessage = null
-                                    replyingToMessage = targetMsg
                                 },
                                 onReplyClick = { targetReplyId ->
-                                    val foundStatus = ChatTool.resolveReplyToStatus(
-                                        replyToId = targetReplyId,
-                                        myStatuses = myStatuses,
-                                        partnerStatuses = partnerStatuses
-                                    )
+                                    if (isSelectionMode) {
+                                        toggleSelection(message.id)
+                                    } else {
+                                        val foundStatus = ChatTool.resolveReplyToStatus(
+                                            replyToId = targetReplyId,
+                                            myStatuses = myStatuses,
+                                            partnerStatuses = partnerStatuses
+                                        )
 
-                                    if (foundStatus != null) {
-                                        viewingSingleStatus = foundStatus
-                                    } else if (!targetReplyId.startsWith("STATUS_")) {
-                                        scrollToAndHighlightMessage(targetMessageId = targetReplyId)
+                                        if (foundStatus != null) {
+                                            viewingSingleStatus = foundStatus
+                                        } else if (!targetReplyId.startsWith("STATUS_")) {
+                                            scrollToAndHighlightMessage(targetMessageId = targetReplyId)
+                                        }
                                     }
                                 },
                                 onDoubleTapReact = { targetId ->
-                                    if (isSearchMode) {
-                                        exitSearchMode()
-                                    }
-                                    closeEmojiPickerImmediately()
-                                    if (isKeyboardActuallyOpen) {
-                                        keyboardController?.hide()
-                                    }
-                                    reactingMessageId = targetId
+                                    if (!isSelectionMode) {
+                                        if (isSearchMode) {
+                                            exitSearchMode()
+                                        }
+                                        closeEmojiPickerImmediately()
+                                        if (isKeyboardActuallyOpen) {
+                                            keyboardController?.hide()
+                                        }
+                                        reactingMessageId = targetId
 
-                                    coroutineScope.launch {
-                                        val targetIndex = reversedDisplayItems.indexOfFirst { it.message.id == targetId }
-                                        if (targetIndex >= 0) {
-                                            ChatTool.adjustScrollForReactionPicker(
-                                                listState = listState,
-                                                listItemIndex = targetIndex + 1,
-                                                pickerTotalHeightPx = with(density) { (cachedKeyboardHeightDp + 48f).dp.roundToPx() },
-                                                currentBottomInsetPx = maxOf(liveKeyboardHeightPx, navBarsBottom),
-                                                topPaddingPx = with(density) { 10.dp.roundToPx() }
-                                            )
+                                        coroutineScope.launch {
+                                            val targetIndex = reversedDisplayItems.indexOfFirst { it.message.id == targetId }
+                                            if (targetIndex >= 0) {
+                                                ChatTool.adjustScrollForReactionPicker(
+                                                    listState = listState,
+                                                    listItemIndex = targetIndex + 1,
+                                                    pickerTotalHeightPx = with(density) { (cachedKeyboardHeightDp + 48f).dp.roundToPx() },
+                                                    currentBottomInsetPx = maxOf(liveKeyboardHeightPx, navBarsBottom),
+                                                    topPaddingPx = with(density) { 10.dp.roundToPx() }
+                                                )
+                                            }
                                         }
                                     }
                                 },
                                 onReactionBadgeClick = { targetMsg ->
-                                    viewingReactionsMessage = targetMsg
+                                    if (isSelectionMode) {
+                                        toggleSelection(targetMsg.id)
+                                    } else {
+                                        viewingReactionsMessage = targetMsg
+                                    }
                                 }
                             )
                         }
