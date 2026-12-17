@@ -3,7 +3,6 @@ package com.personal.momo.UI_Screens.Chat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +29,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -394,9 +395,13 @@ internal fun QuotedReplySnippet(
     myCode: Int,
     partnerDisplayName: String,
     isOutgoing: Boolean,
-    onReplyClick: (String) -> Unit
+    isSelectionMode: Boolean = false,
+    onReplyClick: (String) -> Unit,
+    onLongPress: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val currentOnReplyClick by rememberUpdatedState(onReplyClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
     val isReplyFromMe = replyMessage.senderId == myCode
     val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
 
@@ -458,10 +463,14 @@ internal fun QuotedReplySnippet(
         modifier = Modifier
             .clip(RoundedCornerShape(11.dp))
             .background(containerBg)
-            .pointerInput(replyMessage.id) {
-                detectTapGestures(
+            .pointerInput(replyMessage.id, isSelectionMode) {
+                detectChatTapGestures(
+                    isSelectionMode = isSelectionMode,
                     onTap = {
-                        onReplyClick(replyMessage.id)
+                        currentOnReplyClick(replyMessage.id)
+                    },
+                    onLongPress = {
+                        currentOnLongPress()
                     }
                 )
             }
