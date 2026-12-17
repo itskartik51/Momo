@@ -799,7 +799,7 @@ fun ChatScreen(
         // Match WhatsApp's resting input bar height on gesture navigation while keeping 3-button nav safe
         val isGestureNav = navBarsBottom in 1..with(density) { 36.dp.roundToPx() }
         val restingBottomPx = if (isGestureNav) {
-            (navBarsBottom - with(density) { 10.dp.roundToPx() }).coerceAtLeast(with(density) { 10.dp.roundToPx() })
+            (navBarsBottom - with(density) { 4.dp.roundToPx() }).coerceAtLeast(with(density) { 16.dp.roundToPx() })
         } else {
             navBarsBottom
         }
