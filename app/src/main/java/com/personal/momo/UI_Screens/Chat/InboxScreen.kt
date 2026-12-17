@@ -236,8 +236,8 @@ fun InboxScreen(
     var isUploadingStatus by remember { mutableStateOf(false) }
     var isAddRevealed by remember { mutableStateOf(false) }
 
-    var pendingStatusPreviewUriString by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingStatusPreviewIsVideo by rememberSaveable { mutableStateOf(false) }
+    var pendingStatusMediaUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingStatusMediaType by rememberSaveable { mutableIntStateOf(1) }
 
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var toastTriggerKey by remember { mutableIntStateOf(0) }
@@ -247,8 +247,9 @@ fun InboxScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             val mimeType = context.contentResolver.getType(uri).orEmpty()
-            pendingStatusPreviewIsVideo = mimeType.startsWith("video", ignoreCase = true)
-            pendingStatusPreviewUriString = uri.toString()
+            val isVideo = mimeType.startsWith("video", ignoreCase = true)
+            pendingStatusMediaType = if (isVideo) 2 else 1
+            pendingStatusMediaUriString = uri.toString()
         }
     }
 
@@ -354,11 +355,11 @@ fun InboxScreen(
         )
     }
 
-    val statusPreviewUriStr = pendingStatusPreviewUriString
-    if (statusPreviewUriStr != null) {
+    val statusPreviewUriString = pendingStatusMediaUriString
+    if (statusPreviewUriString != null) {
         Dialog(
             onDismissRequest = {
-                pendingStatusPreviewUriString = null
+                pendingStatusMediaUriString = null
             },
             properties = DialogProperties(
                 dismissOnBackPress = true,
@@ -369,7 +370,15 @@ fun InboxScreen(
         ) {
             val dialogView = LocalView.current
             SideEffect {
-                val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+                var currentParent = dialogView.parent
+                var dialogWindow = (dialogView as? DialogWindowProvider)?.window
+                while (dialogWindow == null && currentParent != null) {
+                    if (currentParent is DialogWindowProvider) {
+                        dialogWindow = currentParent.window
+                        break
+                    }
+                    currentParent = currentParent.parent
+                }
                 if (dialogWindow != null) {
                     WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
                     dialogWindow.setLayout(
@@ -404,19 +413,19 @@ fun InboxScreen(
             }
 
             ChatMediaPreview(
-                mediaUri = Uri.parse(statusPreviewUriStr),
-                mediaType = if (pendingStatusPreviewIsVideo) 2 else 1,
+                mediaUri = Uri.parse(statusPreviewUriString),
+                mediaType = pendingStatusMediaType,
                 initialCaption = "",
                 onBackToGallery = {
-                    pendingStatusPreviewUriString = null
+                    pendingStatusMediaUriString = null
                     statusMediaPickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                     )
                 },
                 onSend = { caption ->
-                    val uri = Uri.parse(statusPreviewUriStr)
-                    val isVideo = pendingStatusPreviewIsVideo
-                    pendingStatusPreviewUriString = null
+                    val uri = Uri.parse(statusPreviewUriString)
+                    val isVideo = pendingStatusMediaType == 2
+                    pendingStatusMediaUriString = null
                     StatusEngine.uploadStatus(
                         context = context,
                         mediaUri = uri,
