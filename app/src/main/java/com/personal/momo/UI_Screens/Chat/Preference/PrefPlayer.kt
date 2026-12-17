@@ -9,10 +9,15 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -31,8 +36,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,22 +46,28 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,9 +84,21 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.Chat.StatusItem
 import com.personal.momo.UI_Screens.bounceClick
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+private val PlayerAccentColor = Color(0xFFFF2E63)
+
+private val BottomOverlayGradient = Brush.verticalGradient(
+    colors = listOf(
+        Color.Transparent,
+        Color.Black.copy(alpha = 0.28f),
+        Color.Black.copy(alpha = 0.55f)
+    )
+)
 
 private val BackArrowIcon: ImageVector by lazy {
     ImageVector.Builder(
@@ -231,9 +252,9 @@ fun PrefPlayer(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color.Black.copy(alpha = 0.65f))
+                                .background(BottomOverlayGradient)
                                 .navigationBarsPadding()
-                                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp)
+                                .padding(start = 18.dp, end = 18.dp, top = 26.dp, bottom = 12.dp)
                         ) {
                             Text(
                                 text = cleanCaption,
@@ -376,9 +397,12 @@ private fun VideoPlayerContent(
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
-    var currentPositionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    var progressFraction by remember { mutableFloatStateOf(0f) }
+    var displayedSeconds by remember { mutableLongStateOf(0L) }
     var isDraggingSlider by remember { mutableStateOf(false) }
+    var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
+    var pendingSeekDeadlineMs by remember { mutableLongStateOf(0L) }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
@@ -389,10 +413,18 @@ private fun VideoPlayerContent(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    val readyDuration = exoPlayer.duration.coerceAtLeast(0L)
+                    if (readyDuration > 0L) {
+                        durationMs = readyDuration
+                    }
                 } else if (playbackState == Player.STATE_ENDED) {
                     isPlaying = false
-                    currentPositionMs = durationMs
+                    pendingSeekTargetMs = null
+                    pendingSeekDeadlineMs = 0L
+                    val endedDuration = exoPlayer.duration.coerceAtLeast(durationMs).coerceAtLeast(0L)
+                    durationMs = endedDuration
+                    progressFraction = 1f
+                    displayedSeconds = endedDuration / 1000L
                 }
             }
         }
@@ -405,16 +437,53 @@ private fun VideoPlayerContent(
 
     LaunchedEffect(uri) {
         if (uri != null) {
+            pendingSeekTargetMs = null
+            pendingSeekDeadlineMs = 0L
+            progressFraction = 0f
+            displayedSeconds = 0L
+            durationMs = 0L
             exoPlayer.setMediaItem(MediaItem.fromUri(uri))
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
         }
     }
 
-    LaunchedEffect(isPlaying, isDraggingSlider) {
-        while (isPlaying && !isDraggingSlider) {
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            delay(120L)
+    // Frame-synced progress loop so the seekbar moves smoothly at 60/120Hz without recomposing the whole player
+    LaunchedEffect(exoPlayer, isPlaying, isDraggingSlider) {
+        if (!isPlaying || isDraggingSlider) return@LaunchedEffect
+        while (isActive) {
+            withFrameMillis { frameMs ->
+                val total = durationMs.takeIf { it > 0L } ?: exoPlayer.duration.coerceAtLeast(0L)
+                if (total > 0L && total != durationMs) {
+                    durationMs = total
+                }
+
+                val rawPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val pendingTarget = pendingSeekTargetMs
+                val effectivePos = if (pendingTarget != null) {
+                    if (pendingSeekDeadlineMs == 0L) {
+                        pendingSeekDeadlineMs = frameMs + 350L
+                    }
+                    if (abs(rawPos - pendingTarget) <= 250L || frameMs >= pendingSeekDeadlineMs) {
+                        pendingSeekTargetMs = null
+                        pendingSeekDeadlineMs = 0L
+                        rawPos
+                    } else {
+                        pendingTarget
+                    }
+                } else {
+                    rawPos
+                }
+
+                if (total > 0L) {
+                    val clampedPos = effectivePos.coerceIn(0L, total)
+                    progressFraction = (clampedPos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    val secs = clampedPos / 1000L
+                    if (secs != displayedSeconds) {
+                        displayedSeconds = secs
+                    }
+                }
+            }
         }
     }
 
@@ -474,9 +543,14 @@ private fun VideoPlayerContent(
                         if (isPlaying) {
                             exoPlayer.pause()
                         } else {
-                            if (currentPositionMs >= durationMs && durationMs > 0L) {
+                            if (exoPlayer.playbackState == Player.STATE_ENDED ||
+                                (durationMs > 0L && progressFraction >= 0.995f)
+                            ) {
+                                pendingSeekTargetMs = null
+                                pendingSeekDeadlineMs = 0L
                                 exoPlayer.seekTo(0L)
-                                currentPositionMs = 0L
+                                progressFraction = 0f
+                                displayedSeconds = 0L
                             }
                             exoPlayer.play()
                         }
@@ -501,12 +575,12 @@ private fun VideoPlayerContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.65f))
+                    .background(BottomOverlayGradient)
                     .navigationBarsPadding()
                     .padding(
                         start = 18.dp,
                         end = 18.dp,
-                        top = if (caption.isNotEmpty()) 12.dp else 10.dp,
+                        top = if (caption.isNotEmpty()) 26.dp else 22.dp,
                         bottom = 8.dp
                     )
             ) {
@@ -524,7 +598,7 @@ private fun VideoPlayerContent(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
                 Row(
@@ -533,42 +607,173 @@ private fun VideoPlayerContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = formatDuration(currentPositionMs),
+                        text = formatDuration(displayedSeconds * 1000L),
                         fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.85f)
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = TextStyle(
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
                     )
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
-                    Slider(
-                        value = if (durationMs > 0L) (currentPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
-                        onValueChange = { fraction ->
+                    WhatsAppSeekBar(
+                        durationMs = durationMs,
+                        isDragging = isDraggingSlider,
+                        progressProvider = { progressFraction },
+                        onDragStart = { fraction ->
                             isDraggingSlider = true
-                            currentPositionMs = (fraction * durationMs).toLong()
+                            progressFraction = fraction
+                            displayedSeconds = ((fraction * durationMs).roundToLong().coerceIn(0L, durationMs)) / 1000L
                         },
-                        onValueChangeFinished = {
-                            exoPlayer.seekTo(currentPositionMs)
+                        onDragChange = { fraction ->
+                            progressFraction = fraction
+                            displayedSeconds = ((fraction * durationMs).roundToLong().coerceIn(0L, durationMs)) / 1000L
+                        },
+                        onDragEnd = { fraction, shouldSeek ->
+                            if (shouldSeek && durationMs > 0L) {
+                                val targetMs = (fraction * durationMs).roundToLong().coerceIn(0L, durationMs)
+                                pendingSeekTargetMs = targetMs
+                                pendingSeekDeadlineMs = 0L
+                                progressFraction = fraction
+                                displayedSeconds = targetMs / 1000L
+                                exoPlayer.seekTo(targetMs)
+                            }
                             isDraggingSlider = false
                         },
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color(0xFFFF2E63),
-                            inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                        ),
                         modifier = Modifier.weight(1f)
                     )
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Text(
                         text = formatDuration(durationMs),
                         fontSize = 12.5.sp,
-                        color = Color.White.copy(alpha = 0.85f)
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = TextStyle(
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun WhatsAppSeekBar(
+    durationMs: Long,
+    isDragging: Boolean,
+    progressProvider: () -> Float,
+    onDragStart: (Float) -> Unit,
+    onDragChange: (Float) -> Unit,
+    onDragEnd: (Float, Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val thumbPaddingPx = with(density) { 8.dp.toPx() }
+    val trackHeightPx = with(density) { 3.dp.toPx() }
+    val baseThumbRadiusPx = with(density) { 6.dp.toPx() }
+
+    val thumbScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.25f else 1f,
+        animationSpec = tween(durationMillis = 120),
+        label = "seekThumbScale"
+    )
+
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragChange by rememberUpdatedState(onDragChange)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+
+    val inactiveTrackColor = Color.White.copy(alpha = 0.75f)
+
+    Canvas(
+        modifier = modifier
+            .height(32.dp)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    if (currentDurationMs <= 0L || size.width <= 0) return@awaitEachGesture
+                    down.consume()
+
+                    var latestFraction = computeSeekFraction(
+                        touchX = down.position.x,
+                        totalWidth = size.width.toFloat(),
+                        thumbPaddingPx = thumbPaddingPx
+                    )
+                    currentOnDragStart(latestFraction)
+
+                    var completedNormally = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                completedNormally = true
+                                break
+                            }
+                            change.consume()
+                            latestFraction = computeSeekFraction(
+                                touchX = change.position.x,
+                                totalWidth = size.width.toFloat(),
+                                thumbPaddingPx = thumbPaddingPx
+                            )
+                            currentOnDragChange(latestFraction)
+                        }
+                    } finally {
+                        currentOnDragEnd(latestFraction, completedNormally)
+                    }
+                }
+            }
+    ) {
+        val centerY = size.height / 2f
+        val trackStartX = thumbPaddingPx
+        val trackEndX = (size.width - thumbPaddingPx).coerceAtLeast(trackStartX)
+        val trackWidth = trackEndX - trackStartX
+        val activeFraction = progressProvider().coerceIn(0f, 1f)
+        val thumbX = trackStartX + (trackWidth * activeFraction)
+
+        drawLine(
+            color = inactiveTrackColor,
+            start = Offset(trackStartX, centerY),
+            end = Offset(trackEndX, centerY),
+            strokeWidth = trackHeightPx,
+            cap = StrokeCap.Round
+        )
+
+        if (thumbX > trackStartX) {
+            drawLine(
+                color = PlayerAccentColor,
+                start = Offset(trackStartX, centerY),
+                end = Offset(thumbX, centerY),
+                strokeWidth = trackHeightPx,
+                cap = StrokeCap.Round
+            )
+        }
+
+        drawCircle(
+            color = PlayerAccentColor,
+            radius = baseThumbRadiusPx * thumbScale,
+            center = Offset(thumbX, centerY)
+        )
+    }
+}
+
+private fun computeSeekFraction(
+    touchX: Float,
+    totalWidth: Float,
+    thumbPaddingPx: Float
+): Float {
+    val trackStart = thumbPaddingPx
+    val trackEnd = (totalWidth - thumbPaddingPx).coerceAtLeast(trackStart)
+    val trackWidth = trackEnd - trackStart
+    return if (trackWidth <= 0f) 0f else ((touchX - trackStart) / trackWidth).coerceIn(0f, 1f)
 }
 
 private fun formatDuration(millis: Long): String {
