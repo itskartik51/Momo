@@ -13,7 +13,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -339,27 +338,18 @@ internal fun ReactionCapsuleOverlay(
     val density = LocalDensity.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    val capsuleBgColor = if (isDarkTheme) Color(0xFF1F272B) else Color.White
-    val capsuleBorderColor = if (isDarkTheme) {
-        Color.White.copy(alpha = 0.08f)
-    } else {
-        Color.Black.copy(alpha = 0.07f)
-    }
+    val capsuleBgColor = MaterialTheme.colorScheme.surface
     val selectedCircleColor = if (isDarkTheme) {
-        Color.White.copy(alpha = 0.16f)
+        Color.White.copy(alpha = 0.14f)
     } else {
-        Color.Black.copy(alpha = 0.09f)
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
     }
     val plusCircleBgColor = if (isDarkTheme) {
-        Color(0xFF333A3E)
+        Color.White.copy(alpha = 0.11f)
     } else {
-        Color(0xFFE9EDEF)
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     }
-    val plusIconTint = if (isDarkTheme) {
-        Color.White.copy(alpha = 0.88f)
-    } else {
-        Color(0xFF3B4A54)
-    }
+    val plusIconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
 
     val capsuleEmojis = remember(messageId, currentMyReaction) {
         ReactionFrequencyHelper.buildCapsuleEmojis(
@@ -452,7 +442,6 @@ internal fun ReactionCapsuleOverlay(
                 },
             shape = CircleShape,
             color = capsuleBgColor,
-            border = BorderStroke(width = 0.8.dp, color = capsuleBorderColor),
             shadowElevation = 8.dp
         ) {
             Row(
