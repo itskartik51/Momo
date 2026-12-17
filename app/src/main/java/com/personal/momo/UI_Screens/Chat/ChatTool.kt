@@ -18,6 +18,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -109,205 +111,96 @@ internal data class ChatDisplayItem(
 )
 
 internal suspend fun PointerInputScope.detectChatTapGestures(
+    isSelectionMode: Boolean,
+    doubleTapTimeoutMs: Long = ChatTool.DOUBLE_TAP_TIMEOUT_MS,
     onTap: ((Offset) -> Unit)? = null,
-    onDoubleTap: ((Offset) -> Unit)? = null,
-    onLongPress: (() -> Unit)? = null,
-    shouldDelaySingleTap: (Offset) -> Boolean = { true }
+    onLongPress: ((Offset) -> Unit)? = null,
+    onDoubleTap: ((Offset) -> Unit)? = null
 ) {
-    var lastTapUpTimeMs = 0L
-    var lastTapPosition = Offset.Zero
-    val doubleTapSlopPx = 48.dp.toPx()
-
     awaitEachGesture {
-        val firstDown = awaitFirstDown(requireUnconsumed = true)
-        val firstDownPos = firstDown.position
-        val touchSlop = viewConfiguration.touchSlop
-        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+        val firstDown = awaitFirstDown()
+        firstDown.consume()
+        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
 
-        val isPotentialSecondTap = onDoubleTap != null &&
-            ChatTool.isWithinDoubleTapWindow(lastTapUpTimeMs, firstDown.uptimeMillis) &&
-            (firstDownPos - lastTapPosition).getDistance() <= doubleTapSlopPx
-
-        var firstUp: PointerInputChange? = null
-        var cancelled = false
-        var longPressed = false
-
-        if (onLongPress != null && !isPotentialSecondTap) {
-            try {
-                withTimeout(longPressTimeoutMs) {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == firstDown.id }
-                        if (change == null || change.isConsumed) {
-                            cancelled = true
-                            break
-                        }
-                        if (!change.pressed) {
-                            firstUp = change
-                            break
-                        }
-                        if ((change.position - firstDownPos).getDistance() > touchSlop) {
-                            cancelled = true
-                            break
-                        }
-                    }
+        val upOrCancel: PointerInputChange? = try {
+            if (onLongPress != null) {
+                withTimeout(longPressTimeout) {
+                    waitForUpOrCancellation()
                 }
-            } catch (_: PointerEventTimeoutCancellationException) {
-                longPressed = true
-                lastTapUpTimeMs = 0L
-                lastTapPosition = Offset.Zero
-                onLongPress()
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == firstDown.id } ?: break
-                    change.consume()
-                    if (!change.pressed) break
-                }
+            } else {
+                waitForUpOrCancellation()
             }
-        } else {
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == firstDown.id }
-                if (change == null || change.isConsumed) {
-                    cancelled = true
-                    break
-                }
-                if (!change.pressed) {
-                    firstUp = change
-                    break
-                }
-                if ((change.position - firstDownPos).getDistance() > touchSlop) {
-                    cancelled = true
-                    break
-                }
-            }
-        }
-
-        if (longPressed || cancelled) return@awaitEachGesture
-        val up = firstUp ?: return@awaitEachGesture
-        if (up.isConsumed) return@awaitEachGesture
-
-        up.consume()
-
-        if (isPotentialSecondTap) {
-            lastTapUpTimeMs = 0L
-            lastTapPosition = Offset.Zero
-            onDoubleTap?.invoke(up.position)
+        } catch (_: PointerEventTimeoutCancellationException) {
+            onLongPress?.invoke(firstDown.position)
+            consumeUntilAllPointersUp()
             return@awaitEachGesture
         }
 
-        if (onDoubleTap == null) {
-            onTap?.invoke(up.position)
+        if (upOrCancel == null) {
             return@awaitEachGesture
         }
 
-        val shouldWait = onTap != null && shouldDelaySingleTap(up.position)
-        if (!shouldWait) {
-            lastTapUpTimeMs = up.uptimeMillis
-            lastTapPosition = up.position
-            onTap?.invoke(up.position)
+        upOrCancel.consume()
+
+        if (isSelectionMode || onDoubleTap == null) {
+            onTap?.invoke(upOrCancel.position)
             return@awaitEachGesture
         }
 
-        val secondDown = withTimeoutOrNull(ChatTool.DOUBLE_TAP_TIMEOUT_MS) {
-            awaitFirstDown(requireUnconsumed = true)
+        val secondDown = withTimeoutOrNull(doubleTapTimeoutMs) {
+            val minUptime = upOrCancel.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis
+            var change: PointerInputChange
+            do {
+                change = awaitFirstDown()
+            } while (change.uptimeMillis < minUptime)
+            change
         }
 
         if (secondDown == null) {
-            lastTapUpTimeMs = 0L
-            lastTapPosition = Offset.Zero
-            onTap?.invoke(up.position)
-            return@awaitEachGesture
-        }
-
-        val secondDownWithinWindow = ChatTool.isWithinDoubleTapWindow(up.uptimeMillis, secondDown.uptimeMillis)
-        val secondDownWithinSlop = (secondDown.position - up.position).getDistance() <= doubleTapSlopPx
-
-        if (!secondDownWithinWindow || !secondDownWithinSlop) {
-            lastTapUpTimeMs = 0L
-            lastTapPosition = Offset.Zero
-            onTap?.invoke(up.position)
-
-            var freshUp: PointerInputChange? = null
-            var freshCancelled = false
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == secondDown.id }
-                if (change == null || change.isConsumed) {
-                    freshCancelled = true
-                    break
+            onTap?.invoke(upOrCancel.position)
+        } else {
+            secondDown.consume()
+            try {
+                val secondUp = if (onLongPress != null) {
+                    withTimeout(longPressTimeout) {
+                        waitForUpOrCancellation()
+                    }
+                } else {
+                    waitForUpOrCancellation()
                 }
-                if (!change.pressed) {
-                    freshUp = change
-                    break
+
+                if (secondUp != null) {
+                    secondUp.consume()
+                    onDoubleTap.invoke(secondUp.position)
                 }
-                if ((change.position - secondDown.position).getDistance() > touchSlop) {
-                    freshCancelled = true
-                    break
-                }
+            } catch (_: PointerEventTimeoutCancellationException) {
+                onLongPress?.invoke(secondDown.position)
+                consumeUntilAllPointersUp()
             }
-            if (!freshCancelled && freshUp != null && !freshUp.isConsumed) {
-                freshUp.consume()
-                lastTapUpTimeMs = freshUp.uptimeMillis
-                lastTapPosition = freshUp.position
-                onTap?.invoke(freshUp.position)
-            }
-            return@awaitEachGesture
-        }
-
-        var secondUp: PointerInputChange? = null
-        var secondCancelled = false
-        while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == secondDown.id }
-            if (change == null || change.isConsumed) {
-                secondCancelled = true
-                break
-            }
-            if (!change.pressed) {
-                secondUp = change
-                break
-            }
-            if ((change.position - secondDown.position).getDistance() > touchSlop) {
-                secondCancelled = true
-                break
-            }
-        }
-
-        lastTapUpTimeMs = 0L
-        lastTapPosition = Offset.Zero
-
-        if (!secondCancelled && secondUp != null && !secondUp.isConsumed) {
-            secondUp.consume()
-            onDoubleTap(secondUp.position)
         }
     }
+}
+
+private suspend fun AwaitPointerEventScope.consumeUntilAllPointersUp() {
+    do {
+        val event = awaitPointerEvent()
+        event.changes.forEach { it.consume() }
+    } while (event.changes.any { it.pressed })
 }
 
 object ChatTool {
 
     const val DOUBLE_TAP_TIMEOUT_MS = 350L
 
-    fun selectMessage(selectedIds: Set<String>, messageId: String): Set<String> {
-        return if (selectedIds.contains(messageId)) {
-            selectedIds
-        } else {
-            selectedIds + messageId
-        }
-    }
-
-    fun toggleMessageSelection(selectedIds: Set<String>, messageId: String): Set<String> {
+    fun toggleMessageSelection(
+        selectedIds: Set<String>,
+        messageId: String
+    ): Set<String> {
         return if (selectedIds.contains(messageId)) {
             selectedIds - messageId
         } else {
             selectedIds + messageId
         }
-    }
-
-    fun isWithinDoubleTapWindow(lastTapTimeMs: Long, currentTapTimeMs: Long): Boolean {
-        return lastTapTimeMs > 0L &&
-            currentTapTimeMs >= lastTapTimeMs &&
-            (currentTapTimeMs - lastTapTimeMs) <= DOUBLE_TAP_TIMEOUT_MS
     }
 
     internal fun buildReversedDisplayItems(chronologicalMessages: List<ChatMessage>): List<ChatDisplayItem> {
