@@ -46,12 +46,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -81,6 +86,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -234,6 +240,12 @@ fun ChatScreen(
         mutableFloatStateOf(KeyboardHeightHelper.getCachedKeyboardHeight(context))
     }
 
+    var capsuleMessageId by remember { mutableStateOf<String?>(null) }
+    var capsuleTapWindowOffset by remember { mutableStateOf(Offset.Zero) }
+    var rootLayoutCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var chatViewportTopInWindow by remember { mutableFloatStateOf(0f) }
+    var chatViewportBottomInWindow by remember { mutableFloatStateOf(0f) }
+
     var reactingMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingReactionsMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showScheduledMessagesDialog by rememberSaveable { mutableStateOf(false) }
@@ -269,6 +281,17 @@ fun ChatScreen(
 
     val imeBottom = WindowInsets.ime.getBottom(density)
     val navBarsBottom = WindowInsets.navigationBars.getBottom(density)
+
+    // Auto-dismiss floating reaction capsule on first pixel of chat scroll
+    LaunchedEffect(capsuleMessageId) {
+        if (capsuleMessageId != null) {
+            snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                .drop(1)
+                .collect {
+                    capsuleMessageId = null
+                }
+        }
+    }
 
     LaunchedEffect(isWaitingForImeToShow) {
         if (isWaitingForImeToShow) {
@@ -312,6 +335,9 @@ fun ChatScreen(
         if (isSearchMode) {
             exitSearchMode()
         }
+        if (capsuleMessageId != null) {
+            capsuleMessageId = null
+        }
         if (reactingMessageId != null) {
             reactingMessageId = null
         }
@@ -324,7 +350,24 @@ fun ChatScreen(
         selectedMessageIds = ChatTool.toggleMessageSelection(selectedMessageIds, id)
     }
 
+    fun applyReactionSelection(targetId: String, emojiStr: String) {
+        val currentMyReaction = messageMap[targetId]?.reactions?.get(myCode)
+        if (ReactionFrequencyHelper.emojisMatch(emojiStr, currentMyReaction)) {
+            ChatEngine.setReaction(context, targetId, "")
+            ReactionFrequencyHelper.removeReaction(context, targetId)
+        } else {
+            ChatEngine.setReaction(context, targetId, emojiStr)
+            ReactionFrequencyHelper.recordReaction(context, targetId, emojiStr)
+        }
+    }
+
     fun clearStaleBarsForDeleted(deletedIds: Set<String>) {
+        if (capsuleMessageId in deletedIds) {
+            capsuleMessageId = null
+        }
+        if (reactingMessageId in deletedIds) {
+            reactingMessageId = null
+        }
         if (replyingToMessage?.id in deletedIds) {
             replyingToMessage = null
         }
@@ -387,6 +430,7 @@ fun ChatScreen(
 
         if (PrefSearchManager.consumeOpenSearchOnLaunch()) {
             selectedMessageIds = emptySet()
+            capsuleMessageId = null
             reactingMessageId = null
             closeEmojiPickerImmediately()
             isSearchMode = true
@@ -555,6 +599,9 @@ fun ChatScreen(
             viewingReactionsMessage != null -> {
                 viewingReactionsMessage = null
             }
+            capsuleMessageId != null -> {
+                capsuleMessageId = null
+            }
             reactingMessageId != null -> {
                 reactingMessageId = null
             }
@@ -688,7 +735,9 @@ fun ChatScreen(
             myAvatarUrl = myAvatarUrl,
             partnerAvatarUrl = effectiveAvatarUrl,
             onRemoveMyReaction = {
-                ChatEngine.setReaction(context, viewingReactionsMessage!!.id, "")
+                val targetId = viewingReactionsMessage!!.id
+                ChatEngine.setReaction(context, targetId, "")
+                ReactionFrequencyHelper.removeReaction(context, targetId)
             },
             onDismiss = { viewingReactionsMessage = null }
         )
@@ -698,6 +747,7 @@ fun ChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor)
+            .onGloballyPositioned { rootLayoutCoordinates = it }
     ) {
         val currentRootHeightPx = constraints.maxHeight
         if (currentRootHeightPx > maxRootHeightPx) {
@@ -898,6 +948,11 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .clipToBounds()
+                    .onGloballyPositioned { coords ->
+                        val top = coords.positionInWindow().y
+                        chatViewportTopInWindow = top
+                        chatViewportBottomInWindow = top + coords.size.height
+                    }
             ) {
                 LazyColumn(
                     state = listState,
@@ -908,6 +963,9 @@ fun ChatScreen(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
+                            if (capsuleMessageId != null) {
+                                capsuleMessageId = null
+                            }
                             if (reactingMessageId != null) {
                                 reactingMessageId = null
                             }
@@ -998,6 +1056,7 @@ fun ChatScreen(
                                         if (isSearchMode) {
                                             exitSearchMode()
                                         }
+                                        capsuleMessageId = null
                                         editingMessage = null
                                         replyingToMessage = targetMsg
                                     }
@@ -1006,6 +1065,7 @@ fun ChatScreen(
                                     if (isSelectionMode) {
                                         toggleSelection(message.id)
                                     } else {
+                                        capsuleMessageId = null
                                         val foundStatus = ChatTool.resolveReplyToStatus(
                                             replyToId = targetReplyId,
                                             myStatuses = myStatuses,
@@ -1019,35 +1079,22 @@ fun ChatScreen(
                                         }
                                     }
                                 },
-                                onDoubleTapReact = { targetId ->
+                                onDoubleTapReact = { targetId, tapWindowOffset ->
                                     if (!isSelectionMode) {
                                         if (isSearchMode) {
                                             exitSearchMode()
                                         }
+                                        reactingMessageId = null
                                         closeEmojiPickerImmediately()
-                                        if (isKeyboardActuallyOpen) {
-                                            keyboardController?.hide()
-                                        }
-                                        reactingMessageId = targetId
-
-                                        coroutineScope.launch {
-                                            val targetIndex = reversedDisplayItems.indexOfFirst { it.message.id == targetId }
-                                            if (targetIndex >= 0) {
-                                                ChatTool.adjustScrollForReactionPicker(
-                                                    listState = listState,
-                                                    listItemIndex = targetIndex + 1,
-                                                    pickerTotalHeightPx = with(density) { (cachedKeyboardHeightDp + 48f).dp.roundToPx() },
-                                                    currentBottomInsetPx = maxOf(liveKeyboardHeightPx, navBarsBottom),
-                                                    topPaddingPx = with(density) { 10.dp.roundToPx() }
-                                                )
-                                            }
-                                        }
+                                        capsuleTapWindowOffset = tapWindowOffset
+                                        capsuleMessageId = targetId
                                     }
                                 },
                                 onReactionBadgeClick = { targetMsg ->
                                     if (isSelectionMode) {
                                         toggleSelection(targetMsg.id)
                                     } else {
+                                        capsuleMessageId = null
                                         viewingReactionsMessage = targetMsg
                                     }
                                 }
@@ -1067,6 +1114,7 @@ fun ChatScreen(
                     visible = showScrollToBottomButton,
                     unreadCount = unreadIncomingCount,
                     onClick = {
+                        capsuleMessageId = null
                         coroutineScope.launch {
                             listState.scrollToItem(0)
                         }
@@ -1090,6 +1138,7 @@ fun ChatScreen(
                         onTextFieldValueChange = { inputTextFieldValue = it },
                         isEmojiPickerOpen = isEmojiPickerOpen && !isWaitingForImeToShow,
                         onToggleEmojiPicker = {
+                            capsuleMessageId = null
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
@@ -1107,6 +1156,7 @@ fun ChatScreen(
                             }
                         },
                         onInputClick = {
+                            capsuleMessageId = null
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
@@ -1125,6 +1175,7 @@ fun ChatScreen(
                         myCode = myCode,
                         partnerDisplayName = partnerDisplayName,
                         onCameraClick = {
+                            capsuleMessageId = null
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
@@ -1134,6 +1185,7 @@ fun ChatScreen(
                             cameraLauncher.launch(uri)
                         },
                         onGalleryClick = {
+                            capsuleMessageId = null
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
@@ -1143,6 +1195,7 @@ fun ChatScreen(
                             )
                         },
                         onStickerReceived = { stickerUri ->
+                            capsuleMessageId = null
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
@@ -1163,6 +1216,7 @@ fun ChatScreen(
                         onScheduleSend = {
                             val cleanText = inputTextFieldValue.text.trim()
                             if (cleanText.isNotEmpty() && editingMessage == null) {
+                                capsuleMessageId = null
                                 if (isSearchMode) {
                                     exitSearchMode()
                                 }
@@ -1187,6 +1241,7 @@ fun ChatScreen(
                             }
                         },
                         onOpenScheduledMessages = {
+                            capsuleMessageId = null
                             if (isSearchMode) {
                                 exitSearchMode()
                             }
@@ -1196,6 +1251,7 @@ fun ChatScreen(
                         onSend = {
                             val cleanText = inputTextFieldValue.text.trim()
                             if (cleanText.isNotEmpty()) {
+                                capsuleMessageId = null
                                 if (isSearchMode) {
                                     exitSearchMode()
                                 }
@@ -1242,10 +1298,11 @@ fun ChatScreen(
                         ) {
                             ChatEmojiPicker(
                                 heightDp = cachedKeyboardHeightDp,
+                                recordToTypingRecents = false,
                                 onEmojiClick = { emojiStr ->
                                     val targetId = reactingMessageId
                                     if (targetId != null) {
-                                        ChatEngine.setReaction(context, targetId, emojiStr)
+                                        applyReactionSelection(targetId, emojiStr)
                                     }
                                     reactingMessageId = null
                                 },
@@ -1253,6 +1310,7 @@ fun ChatScreen(
                                     val targetId = reactingMessageId
                                     if (targetId != null) {
                                         ChatEngine.setReaction(context, targetId, "")
+                                        ReactionFrequencyHelper.removeReaction(context, targetId)
                                     }
                                     reactingMessageId = null
                                 }
@@ -1266,6 +1324,7 @@ fun ChatScreen(
                         ) {
                             ChatEmojiPicker(
                                 heightDp = cachedKeyboardHeightDp,
+                                recordToTypingRecents = true,
                                 onEmojiClick = { emojiStr ->
                                     inputTextFieldValue = ChatTool.insertEmojiAtSelection(
                                         currentValue = inputTextFieldValue,
@@ -1297,6 +1356,61 @@ fun ChatScreen(
                     }
                 }
             }
+        }
+
+        val activeCapsuleMessage = capsuleMessageId?.let { messageMap[it] }
+        if (activeCapsuleMessage != null) {
+            val rootOriginInWindow = rootLayoutCoordinates?.positionInWindow() ?: Offset.Zero
+            val viewportTopInRoot = (chatViewportTopInWindow - rootOriginInWindow.y).coerceAtLeast(0f)
+            val viewportBottomInRoot = if (chatViewportBottomInWindow > 0f) {
+                (chatViewportBottomInWindow - rootOriginInWindow.y).coerceAtLeast(viewportTopInRoot)
+            } else {
+                currentRootHeightPx.toFloat()
+            }
+            val tapInRoot = Offset(
+                x = capsuleTapWindowOffset.x - rootOriginInWindow.x,
+                y = capsuleTapWindowOffset.y - rootOriginInWindow.y
+            )
+            val safetyPadPx = with(density) { 6.dp.toPx() }
+
+            ReactionCapsuleOverlay(
+                messageId = activeCapsuleMessage.id,
+                currentMyReaction = activeCapsuleMessage.reactions[myCode],
+                isOutgoing = activeCapsuleMessage.senderId == myCode,
+                tapOffsetInContainer = tapInRoot,
+                containerWidthPx = constraints.maxWidth,
+                containerHeightPx = constraints.maxHeight,
+                topSafeBoundaryPx = viewportTopInRoot + safetyPadPx,
+                bottomSafeBoundaryPx = (viewportBottomInRoot - safetyPadPx).coerceAtLeast(viewportTopInRoot + safetyPadPx),
+                onEmojiSelect = { emojiStr ->
+                    applyReactionSelection(activeCapsuleMessage.id, emojiStr)
+                    capsuleMessageId = null
+                },
+                onPlusClick = {
+                    val targetId = activeCapsuleMessage.id
+                    capsuleMessageId = null
+                    closeEmojiPickerImmediately()
+                    if (isKeyboardActuallyOpen) {
+                        keyboardController?.hide()
+                    }
+                    reactingMessageId = targetId
+                    coroutineScope.launch {
+                        val targetIndex = reversedDisplayItems.indexOfFirst { it.message.id == targetId }
+                        if (targetIndex >= 0) {
+                            ChatTool.adjustScrollForReactionPicker(
+                                listState = listState,
+                                listItemIndex = targetIndex + 1,
+                                pickerTotalHeightPx = with(density) { (cachedKeyboardHeightDp + 48f).dp.roundToPx() },
+                                currentBottomInsetPx = maxOf(liveKeyboardHeightPx, navBarsBottom),
+                                topPaddingPx = with(density) { 10.dp.roundToPx() }
+                            )
+                        }
+                    }
+                },
+                onDismiss = {
+                    capsuleMessageId = null
+                }
+            )
         }
     }
 }
