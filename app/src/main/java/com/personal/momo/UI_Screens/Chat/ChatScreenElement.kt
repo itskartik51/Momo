@@ -1,9 +1,17 @@
 package com.personal.momo.UI_Screens.Chat
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,20 +37,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.MomoRedLight
 import com.personal.momo.UI_Screens.bounceClick
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -221,81 +238,189 @@ internal fun ReactionPickerHeader(
 
 @Composable
 internal fun ReactionDetailsBottomSheet(
-    message: ChatMessage,
+    visible: Boolean,
+    message: ChatMessage?,
     myCode: Int,
     partnerDisplayName: String,
     myAvatarUrl: String?,
     partnerAvatarUrl: String?,
-    onRemoveMyReaction: () -> Unit,
+    onRemoveMyReaction: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentVisible by rememberUpdatedState(visible)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentOnRemoveMyReaction by rememberUpdatedState(onRemoveMyReaction)
+
+    var cachedMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    if (visible && message != null && message.reactions.isNotEmpty()) {
+        cachedMessage = message
+    }
+
+    var isMounted by remember { mutableStateOf(false) }
+    var sheetHeightPx by remember { mutableIntStateOf(0) }
+    val progress = remember { Animatable(0f) }
+
+    LaunchedEffect(visible) {
+        if (visible && message != null && message.reactions.isNotEmpty()) {
+            isMounted = true
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            )
+        } else if (isMounted) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+            )
+            isMounted = false
+            cachedMessage = null
+        }
+    }
+
+    val displayedMessage = cachedMessage
+    if (!isMounted || displayedMessage == null) return
+
+    val fallbackSheetHeightPx = with(density) { 220.dp.toPx() }
+    val effectiveSheetHeightPx = if (sheetHeightPx > 0) sheetHeightPx.toFloat() else fallbackSheetHeightPx
+    val currentEffectiveSheetHeightPx by rememberUpdatedState(effectiveSheetHeightPx)
+
     val partnerCode = if (myCode == 1) 2 else 1
-    val hasMyReaction = message.reactions.containsKey(myCode)
-    val myReactionEmoji = message.reactions[myCode]
-    val hasPartnerReaction = message.reactions.containsKey(partnerCode)
-    val partnerReactionEmoji = message.reactions[partnerCode]
+    val myReactionEmoji = displayedMessage.reactions[myCode]
+    val partnerReactionEmoji = displayedMessage.reactions[partnerCode]
+
+    val sheetBgColor = MaterialTheme.colorScheme.surface
+    val handleColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+    val avatarFallbackBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val primaryTextColor = MaterialTheme.colorScheme.onSurface
+    val secondaryTextColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onDismiss() }
+        modifier = Modifier.fillMaxSize()
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.48f * progress.value))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (currentVisible) {
+                        currentOnDismiss()
+                    }
+                }
+        )
+
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                .onSizeChanged { sheetHeightPx = it.height }
+                .graphicsLayer {
+                    translationY = effectiveSheetHeightPx * (1f - progress.value)
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {}
-                .navigationBarsPadding(),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-            color = Color(0xFF171922),
-            border = BorderStroke(1.dp, Color(0xFF262936))
+                .pointerInput(Unit) {
+                    var lastDragDelta = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            lastDragDelta = 0f
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            lastDragDelta = dragAmount
+                            val targetProgress = (progress.value - (dragAmount / currentEffectiveSheetHeightPx))
+                                .coerceIn(0f, 1f)
+                            coroutineScope.launch {
+                                progress.snapTo(targetProgress)
+                            }
+                        },
+                        onDragEnd = {
+                            if (progress.value < 0.68f || lastDragDelta > 18f) {
+                                currentOnDismiss()
+                            } else {
+                                coroutineScope.launch {
+                                    progress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            coroutineScope.launch {
+                                progress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.85f,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                )
+                            }
+                        }
+                    )
+                },
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = sheetBgColor
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .navigationBarsPadding()
+                    .padding(top = 10.dp, bottom = 12.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.25f))
+                        .clip(CircleShape)
+                        .background(handleColor)
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                Text(
-                    text = "Reactions",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White.copy(alpha = 0.90f),
-                    modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
-                )
+                if (!myReactionEmoji.isNullOrBlank()) {
+                    val myRowInteraction = remember { MutableInteractionSource() }
+                    val isMyRowPressed by myRowInteraction.collectIsPressedAsState()
+                    val myRowScale by animateFloatAsState(
+                        targetValue = if (isMyRowPressed) 0.98f else 1f,
+                        animationSpec = tween(durationMillis = 85),
+                        label = "reactionMyRowScale"
+                    )
 
-                if (hasMyReaction && myReactionEmoji != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .bounceClick(scaleDown = 0.97f) {
-                                onRemoveMyReaction()
-                                onDismiss()
+                            .graphicsLayer {
+                                scaleX = myRowScale
+                                scaleY = myRowScale
                             }
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .clickable(
+                                interactionSource = myRowInteraction,
+                                indication = null
+                            ) {
+                                if (currentVisible) {
+                                    currentOnRemoveMyReaction(displayedMessage.id)
+                                    currentOnDismiss()
+                                }
+                            }
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            modifier = Modifier.size(40.dp),
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.12f)
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(avatarFallbackBg),
+                            contentAlignment = Alignment.Center
                         ) {
                             if (!myAvatarUrl.isNullOrBlank()) {
                                 AsyncImage(
@@ -305,47 +430,67 @@ internal fun ReactionDetailsBottomSheet(
                                     contentScale = ContentScale.Crop
                                 )
                             } else {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text("Y", fontWeight = FontWeight.Bold, color = Color.White)
-                                }
+                                Text(
+                                    text = "Y",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = primaryTextColor,
+                                    style = TextStyle(
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    )
+                                )
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(14.dp))
 
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center
+                        ) {
                             Text(
                                 text = "You",
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = primaryTextColor,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                )
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "Tap to remove",
-                                fontSize = 12.sp,
-                                color = MomoRedLight
+                                fontSize = 13.sp,
+                                color = secondaryTextColor,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                )
                             )
                         }
 
                         Text(
                             text = myReactionEmoji,
-                            fontSize = 22.sp
+                            fontSize = 24.sp,
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            )
                         )
                     }
                 }
 
-                if (hasPartnerReaction && partnerReactionEmoji != null) {
+                if (!partnerReactionEmoji.isNullOrBlank()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            modifier = Modifier.size(40.dp),
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.12f)
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(avatarFallbackBg),
+                            contentAlignment = Alignment.Center
                         ) {
                             if (!partnerAvatarUrl.isNullOrBlank()) {
                                 AsyncImage(
@@ -355,35 +500,46 @@ internal fun ReactionDetailsBottomSheet(
                                     contentScale = ContentScale.Crop
                                 )
                             } else {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        partnerDisplayName.take(1).uppercase(),
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                Text(
+                                    text = partnerDisplayName.take(1).uppercase(Locale.ENGLISH),
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = primaryTextColor,
+                                    style = TextStyle(
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
                                     )
-                                }
+                                )
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(14.dp))
 
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center
+                        ) {
                             Text(
                                 text = partnerDisplayName,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = primaryTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                )
                             )
                         }
 
                         Text(
                             text = partnerReactionEmoji,
-                            fontSize = 22.sp
+                            fontSize = 24.sp,
+                            style = TextStyle(
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            )
                         )
                     }
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
             }
         }
     }
