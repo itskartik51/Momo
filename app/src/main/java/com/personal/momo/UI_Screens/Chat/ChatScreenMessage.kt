@@ -324,6 +324,7 @@ internal fun MessageBubbleRow(
     isFirstInSenderGroup: Boolean = true,
     isLastInGroup: Boolean,
     isLastInSenderGroup: Boolean = isLastInGroup,
+    isBottomMostMessage: Boolean = false,
     myCode: Int,
     partnerDisplayName: String,
     onToggleSelect: (String) -> Unit,
@@ -409,10 +410,6 @@ internal fun MessageBubbleRow(
         Color.Transparent
     }
 
-    val hasReactions = message.reactions.isNotEmpty()
-    val baseBottomSpacing = if (isLastInSenderGroup) 8.5.dp else 2.5.dp
-    val bottomSpacing = if (hasReactions) baseBottomSpacing + 14.dp else baseBottomSpacing
-
     val isStatusReply = isStatusActive && (replyToStatus != null || message.replyToId?.startsWith("STATUS_") == true)
     val hasReply = (replyToMessage != null) || isStatusReply
 
@@ -420,6 +417,24 @@ internal fun MessageBubbleRow(
     val isMedia = message.mediaType in 1..2
     val pureEmojiCount = remember(message.text) { if (!isMedia && !isSticker) getPureEmojiCount(message.text) else 0 }
     val isFloatingEmoji = !hasReply && !isMedia && !isSticker && (pureEmojiCount in 1..3)
+
+    val hasReactions = message.reactions.isNotEmpty()
+    val isFramelessMediaOnly = isMedia && message.text.isBlank()
+    val reactionBadgeOffsetY = if (isFramelessMediaOnly) 17.dp else 20.dp
+    val baseBottomSpacing = when {
+        isBottomMostMessage -> 5.dp
+        isLastInSenderGroup -> 8.5.dp
+        else -> 2.5.dp
+    }
+    val bottomSpacing = if (hasReactions) {
+        if (isBottomMostMessage) {
+            reactionBadgeOffsetY + 3.dp
+        } else {
+            reactionBadgeOffsetY + if (isLastInSenderGroup) 6.dp else 4.dp
+        }
+    } else {
+        baseBottomSpacing
+    }
 
     val nonTailIndentStart = if (!isOutgoing && !isFirstInSenderGroup) TailExtensionWidth else 0.dp
     val nonTailIndentEnd = if (isOutgoing && !isFirstInSenderGroup) TailExtensionWidth else 0.dp
@@ -636,7 +651,7 @@ internal fun MessageBubbleRow(
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
                                     x = if (isOutgoing) (-14).dp else 14.dp,
-                                    y = 17.dp
+                                    y = reactionBadgeOffsetY
                                 )
                                 .then(
                                     if (isSelectionMode) {
@@ -739,7 +754,7 @@ internal fun MessageBubbleRow(
                                 .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
                                 .offset(
                                     x = if (isOutgoing) (-14).dp else (if (isFirstInSenderGroup) 18.dp else 12.dp),
-                                    y = 17.dp
+                                    y = reactionBadgeOffsetY
                                 )
                                 .then(
                                     if (isSelectionMode) {
