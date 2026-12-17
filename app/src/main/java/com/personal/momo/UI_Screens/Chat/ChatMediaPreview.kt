@@ -6,9 +6,15 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -67,6 +73,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
@@ -78,7 +85,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
@@ -97,6 +113,21 @@ private val PreviewBackArrowIcon: ImageVector by lazy {
     ).addPath(
         pathData = PathParser().parsePathString(
             "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"
+        ).toNodes(),
+        fill = SolidColor(Color.White)
+    ).build()
+}
+
+private val PreviewPlayIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "PreviewPlay",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).addPath(
+        pathData = PathParser().parsePathString(
+            "M8 5v14l11-7z"
         ).toNodes(),
         fill = SolidColor(Color.White)
     ).build()
@@ -159,6 +190,7 @@ internal fun ChatMediaPreview(
     val density = LocalDensity.current
     val view = LocalView.current
     val configuration = LocalConfiguration.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
@@ -195,6 +227,103 @@ internal fun ChatMediaPreview(
 
     var videoFrameBitmap by remember(mediaUri, mediaType) { mutableStateOf<Bitmap?>(null) }
     var isVideoFrameLoading by remember(mediaUri, mediaType) { mutableStateOf(mediaType == 2) }
+
+    var isVideoPlaying by remember(mediaUri, mediaType) { mutableStateOf(false) }
+    var isVideoBuffering by remember(mediaUri, mediaType) { mutableStateOf(false) }
+    var isPlayWhenReady by remember(mediaUri, mediaType) { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember(mediaUri, mediaType) { mutableStateOf(false) }
+
+    val exoPlayer = remember(mediaUri, mediaType) {
+        if (mediaType == 2) {
+            ExoPlayer.Builder(context).build().apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                playWhenReady = false
+                setMediaItem(MediaItem.fromUri(mediaUri))
+                prepare()
+            }
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        if (exoPlayer == null) {
+            return@DisposableEffect onDispose {}
+        }
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isVideoPlaying = playing
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                isPlayWhenReady = playWhenReady
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isVideoBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_ENDED) {
+                    isVideoPlaying = false
+                    isVideoBuffering = false
+                    isPlayWhenReady = false
+                    exoPlayer.pause()
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isVideoPlaying = false
+                isVideoBuffering = false
+                isPlayWhenReady = false
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(exoPlayer, lifecycleOwner) {
+        if (exoPlayer == null) {
+            return@DisposableEffect onDispose {}
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY -> {
+                    exoPlayer.pause()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    fun toggleVideoPlayback() {
+        val player = exoPlayer ?: return
+        if (actionDispatched) return
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            if (player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
+            }
+            val duration = player.duration.coerceAtLeast(0L)
+            if (player.playbackState == Player.STATE_ENDED ||
+                (duration > 0L && player.currentPosition >= duration - 100L)
+            ) {
+                player.seekTo(0L)
+            }
+            player.play()
+        }
+    }
 
     LaunchedEffect(mediaUri, mediaType) {
         if (mediaType == 2) {
@@ -274,6 +403,7 @@ internal fun ChatMediaPreview(
             else -> {
                 if (!actionDispatched) {
                     actionDispatched = true
+                    exoPlayer?.pause()
                     onBackToGallery()
                 }
             }
@@ -358,7 +488,7 @@ internal fun ChatMediaPreview(
         }
         val bottomSpaceDp = with(density) { bottomSpacePx.toDp() }
 
-        // Locked full-screen dimensions so photo/video NEVER moves up when keyboard or emoji opens
+        // Locked full-screen dimensions so photo/video and Play button NEVER move up when keyboard or emoji opens
         val fullHeightDp = with(density) { effectiveMaxRootHeightPx.toDp() }
         val fixedMediaTopPadDp = with(density) { statusBarsTop.toDp() } + 8.dp
         val fixedMediaBottomPadDp = with(density) { restingBottomPx.toDp() } + 62.dp
@@ -370,33 +500,86 @@ internal fun ChatMediaPreview(
                 .wrapContentHeight(align = Alignment.Top, unbounded = true)
                 .height(fullHeightDp)
                 .background(Color.Black)
-                .padding(top = fixedMediaTopPadDp, bottom = fixedMediaBottomPadDp),
+                .padding(top = fixedMediaTopPadDp, bottom = fixedMediaBottomPadDp)
+                .pointerInput(exoPlayer, isKeyboardActuallyOpen, isEmojiPickerOpen) {
+                    if (exoPlayer != null) {
+                        detectTapGestures(
+                            onTap = {
+                                if (!isKeyboardActuallyOpen && !isEmojiPickerOpen) {
+                                    toggleVideoPlayback()
+                                }
+                            }
+                        )
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
-            if (mediaType == 2) {
+            if (mediaType == 2 && exoPlayer != null) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            player = exoPlayer
+                        }
+                    },
+                    update = { playerView ->
+                        if (playerView.player != exoPlayer) {
+                            playerView.player = exoPlayer
+                        }
+                    }
+                )
+
                 val frame = videoFrameBitmap
-                when {
-                    frame != null -> {
-                        Image(
-                            bitmap = frame.asImageBitmap(),
-                            contentDescription = "Selected video preview",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
-                        )
-                    }
-                    isVideoFrameLoading -> {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(30.dp),
-                            color = Color.White.copy(alpha = 0.78f),
-                            strokeWidth = 2.5.dp
-                        )
-                    }
-                    else -> {
-                        AsyncImage(
-                            model = mediaUri,
-                            contentDescription = "Selected video preview",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
+                if (!hasRenderedFirstFrame && frame != null) {
+                    Image(
+                        bitmap = frame.asImageBitmap(),
+                        contentDescription = "Selected video preview",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+
+                val isBufferingActive = isVideoBuffering && isPlayWhenReady && !isVideoPlaying
+                if (isBufferingActive || (!hasRenderedFirstFrame && frame == null && isVideoFrameLoading)) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(38.dp),
+                        color = Color.White.copy(alpha = 0.88f),
+                        strokeWidth = 2.8.dp
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = !isVideoPlaying && !isBufferingActive && (hasRenderedFirstFrame || !isVideoFrameLoading),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                            .bounceClick(scaleDown = 0.94f) {
+                                toggleVideoPlayback()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = PreviewPlayIcon,
+                            contentDescription = "Play video",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .padding(start = 2.dp)
                         )
                     }
                 }
@@ -410,7 +593,7 @@ internal fun ChatMediaPreview(
             }
         }
 
-        // Tap anywhere on the media to dismiss keyboard / emoji picker cleanly
+        // Tap anywhere on the media to dismiss keyboard / emoji picker (and pause playing video) cleanly
         if (isKeyboardActuallyOpen || isEmojiPickerOpen) {
             Box(
                 modifier = Modifier
@@ -420,6 +603,7 @@ internal fun ChatMediaPreview(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
+                        exoPlayer?.pause()
                         closeEmojiPickerImmediately()
                         focusManager.clearFocus()
                         keyboardController?.hide()
@@ -427,7 +611,7 @@ internal fun ChatMediaPreview(
             )
         }
 
-        // 2. Fixed Top-Left Back Button (returns to gallery picker)
+        // 2. Fixed Top-Left Back Button (returns to gallery picker or camera)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -439,6 +623,7 @@ internal fun ChatMediaPreview(
                 .bounceClick(scaleDown = 0.90f) {
                     if (!actionDispatched) {
                         actionDispatched = true
+                        exoPlayer?.pause()
                         closeEmojiPickerImmediately()
                         focusManager.clearFocus()
                         keyboardController?.hide()
@@ -496,6 +681,7 @@ internal fun ChatMediaPreview(
                 onSend = {
                     if (!actionDispatched) {
                         actionDispatched = true
+                        exoPlayer?.pause()
                         closeEmojiPickerImmediately()
                         focusManager.clearFocus()
                         keyboardController?.hide()
