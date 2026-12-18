@@ -332,7 +332,8 @@ internal fun MessageBubbleRow(
     onSwipeToReply: (ChatMessage) -> Unit,
     onReplyClick: (String) -> Unit,
     onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> },
-    onReactionBadgeClick: (ChatMessage) -> Unit = {}
+    onReactionBadgeClick: (ChatMessage) -> Unit = {},
+    onOpenViewOnce: (String) -> Unit = {}
 ) {
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
@@ -414,14 +415,16 @@ internal fun MessageBubbleRow(
     val isStatusReply = isStatusActive && (replyToStatus != null || message.replyToId?.startsWith("STATUS_") == true)
     val hasReply = (replyToMessage != null) || isStatusReply
 
+    val isViewOnce = ChatIsolate.isViewOnceMessage(message)
     val isSticker = message.mediaType == 3
     val isMedia = message.mediaType in 1..2
-    val pureEmojiCount = remember(message.text) { if (!isMedia && !isSticker) getPureEmojiCount(message.text) else 0 }
-    val isFloatingEmoji = !hasReply && !isMedia && !isSticker && (pureEmojiCount in 1..3)
+    val pureEmojiCount = remember(message.text, isMedia, isSticker, isViewOnce) {
+        if (!isMedia && !isSticker && !isViewOnce) getPureEmojiCount(message.text) else 0
+    }
+    val isFloatingEmoji = !hasReply && !isMedia && !isSticker && !isViewOnce && (pureEmojiCount in 1..3)
 
-    val hasReactions = message.reactions.isNotEmpty()
-    val isFramelessMediaOnly = isMedia && message.text.isBlank()
-    val reactionBadgeOffsetY = if (isFramelessMediaOnly) 17.dp else 20.dp
+    val hasReactions = !isViewOnce && message.reactions.isNotEmpty()
+    val reactionBadgeOffsetY = if (isSticker && isLastInGroup) 18.dp else 14.dp
     val reactionTouchPadH = 14.dp
     val reactionTouchPadTop = 16.dp
     val baseBottomSpacing = when {
@@ -448,8 +451,8 @@ internal fun MessageBubbleRow(
             .fillMaxWidth()
             .background(rowBackgroundColor)
             .onGloballyPositioned { rowCoords = it }
-            .pointerInput(message.id, isSelectionMode) {
-                if (isSelectionMode) return@pointerInput
+            .pointerInput(message.id, isSelectionMode, isViewOnce) {
+                if (isSelectionMode || isViewOnce) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var isHorizontalDrag = false
@@ -516,7 +519,7 @@ internal fun MessageBubbleRow(
                     }
                 }
             }
-            .pointerInput(message.id, isSelectionMode) {
+            .pointerInput(message.id, isSelectionMode, isViewOnce) {
                 detectChatTapGestures(
                     isSelectionMode = isSelectionMode,
                     onLongPress = {
@@ -527,7 +530,7 @@ internal fun MessageBubbleRow(
                             currentOnToggleSelect(message.id)
                         }
                     },
-                    onDoubleTap = if (!isSelectionMode) {
+                    onDoubleTap = if (!isSelectionMode && !isViewOnce) {
                         { tapOffset ->
                             val windowOffset = rowCoords?.localToWindow(tapOffset) ?: tapOffset
                             currentOnDoubleTapReact(message.id, windowOffset)
@@ -703,7 +706,17 @@ internal fun MessageBubbleRow(
                                 )
                                 .padding(start = innerTailPadStart, end = innerTailPadEnd)
                         ) {
-                            if (message.mediaType > 0) {
+                            if (isViewOnce) {
+                                ViewOnceBubbleContent(
+                                    message = message,
+                                    isOutgoing = isOutgoing,
+                                    isLastInGroup = isLastInGroup,
+                                    formattedTime = formattedTime,
+                                    isSelectionMode = isSelectionMode,
+                                    onToggleSelect = onToggleSelect,
+                                    onOpenViewOnce = onOpenViewOnce
+                                )
+                            } else if (message.mediaType > 0) {
                                 MediaBubbleMessageContent(
                                     message = message,
                                     replyToMessage = replyToMessage,
@@ -825,6 +838,12 @@ private fun ReactionBadge(
         Color(0xFF0D0E15)
     }
 
+    val badgeText = when {
+        isSingle -> emojis.first()
+        distinctEmojis.size == 1 && emojis.size > 1 -> "${distinctEmojis[0]} 2"
+        else -> distinctEmojis.joinToString(" ")
+    }
+
     Box(
         modifier = modifier
             .pointerInput(messageId, isSelectionMode) {
@@ -869,60 +888,35 @@ private fun ReactionBadge(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val animatedModifier = Modifier.graphicsLayer {
-            val combinedScale = popScale.value * pressScale
-            scaleX = combinedScale
-            scaleY = combinedScale
-        }
-
-        if (isSingle) {
-            Box(
-                modifier = animatedModifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(badgeBgColor)
-                    .border(
-                        width = 1.5.dp,
-                        color = cutoutBorderColor,
-                        shape = CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = emojis.first(),
-                    fontSize = 13.5.sp,
-                    textAlign = TextAlign.Center,
-                    style = TextStyle(
-                        platformStyle = PlatformTextStyle(includeFontPadding = false)
-                    )
-                )
-            }
-        } else {
-            val badgeText = if (distinctEmojis.size == 1 && emojis.size > 1) {
-                "${distinctEmojis[0]} 2"
-            } else {
-                distinctEmojis.joinToString(" ")
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = badgeBgColor,
-                border = BorderStroke(
+        Box(
+            modifier = Modifier
+                .graphicsLayer {
+                    val combinedScale = popScale.value * pressScale
+                    scaleX = combinedScale
+                    scaleY = combinedScale
+                }
+                .height(24.dp)
+                .widthIn(min = 24.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(badgeBgColor)
+                .border(
                     width = 1.5.dp,
-                    color = cutoutBorderColor
-                ),
-                shadowElevation = 1.dp,
-                modifier = animatedModifier
-            ) {
-                Text(
-                    text = badgeText,
-                    fontSize = 12.5.sp,
-                    color = if (isLightBg && !isOutgoing) MaterialTheme.colorScheme.onSurface else Color.White,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
-                    style = TextStyle(
-                        platformStyle = PlatformTextStyle(includeFontPadding = false)
-                    )
+                    color = cutoutBorderColor,
+                    shape = RoundedCornerShape(12.dp)
                 )
-            }
+                .padding(horizontal = if (isSingle) 0.dp else 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = badgeText,
+                fontSize = 13.5.sp,
+                color = if (isLightBg && !isOutgoing) MaterialTheme.colorScheme.onSurface else Color.White,
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                )
+            )
         }
     }
 }
@@ -1154,6 +1148,9 @@ internal fun SmartMessageContentLayout(
     }
 
     val hasReply = quoteContent != null
+    val hasReactions = message.reactions.isNotEmpty()
+    val effectivePadBottom = if (hasReactions && isLastInGroup) padBottom + 5.dp else padBottom
+    val effectiveTimePadBottom = if (hasReactions && isLastInGroup) timePadBottom + 5.dp else timePadBottom
 
     Layout(
         modifier = modifier,
@@ -1232,13 +1229,13 @@ internal fun SmartMessageContentLayout(
         val bubblePadStart = padStart.roundToPx()
         val bubblePadEnd = padEnd.roundToPx()
         val bubblePadTop = padTop.roundToPx()
-        val bubblePadBottom = padBottom.roundToPx()
+        val bubblePadBottom = effectivePadBottom.roundToPx()
 
         val quoteMargin = 6.dp.roundToPx()
         val quoteSpacing = 5.5.dp.roundToPx()
 
         val timePadEndPx = timePadEnd.roundToPx()
-        val timePadBottomPx = timePadBottom.roundToPx()
+        val timePadBottomPx = effectiveTimePadBottom.roundToPx()
         val horizontalGapPx = horizontalGap.roundToPx()
 
         val maxTextWidth = (constraints.maxWidth - bubblePadStart - bubblePadEnd).coerceAtLeast(0)
