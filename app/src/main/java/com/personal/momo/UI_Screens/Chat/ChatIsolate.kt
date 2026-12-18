@@ -114,6 +114,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
@@ -356,29 +357,74 @@ object ChatIsolate {
         updateProgress(messageId, 0.05f)
 
         isolateScope.launch {
+            var currentStage = "Reading"
+            var rawTempFile: File? = null
             var compressedTempFile: File? = null
             var encryptedTempFile: File? = null
 
             try {
-                compressedTempFile = if (isVideo) {
-                    MediaCompressor.compressVideo(appContext, mediaUri) { p ->
-                        updateProgress(messageId, (p * 0.45f).coerceIn(0.05f, 0.45f))
+                // 1. Copy mediaUri once into private temp file (prevents Photo Picker multi-read failures)
+                val ext = if (isVideo) "mp4" else "jpg"
+                val tempDir = getTempDir(appContext)
+                val localRawFile = File(tempDir, "RAW_${messageId}.$ext")
+                rawTempFile = localRawFile
+
+                val inputStream = context.contentResolver.openInputStream(mediaUri)
+                    ?: appContext.contentResolver.openInputStream(mediaUri)
+                    ?: throw IllegalArgumentException("Cannot open media stream")
+
+                inputStream.use { input ->
+                    FileOutputStream(localRawFile).use { output ->
+                        input.copyTo(output)
                     }
-                } else {
-                    updateProgress(messageId, 0.20f)
-                    MediaCompressor.compressImage(appContext, mediaUri)
                 }
 
-                val finalFileSize = compressedTempFile.length()
+                if (!localRawFile.exists() || localRawFile.length() <= 0L) {
+                    throw IllegalStateException("Copied media file is empty")
+                }
+
+                // Clean camera capture temp file once copied to private temp dir
+                deleteCameraCaptureIfTemporary(appContext, mediaUri)
+
+                // 2. Compress with graceful fallback to localRawFile (matching ChatEngine)
+                currentStage = "Compressing"
+                val fileToEncrypt = try {
+                    val compressed = if (isVideo) {
+                        MediaCompressor.compressVideo(appContext, Uri.fromFile(localRawFile)) { p ->
+                            updateProgress(messageId, (0.05f + p * 0.40f).coerceIn(0.05f, 0.45f))
+                        }
+                    } else {
+                        updateProgress(messageId, 0.20f)
+                        MediaCompressor.compressImage(appContext, localRawFile)
+                    }
+                    if (compressed.exists() && compressed.length() > 0L) {
+                        compressedTempFile = compressed
+                        compressed
+                    } else {
+                        safeDeleteFile(compressed)
+                        localRawFile
+                    }
+                } catch (compEx: Exception) {
+                    compEx.printStackTrace()
+                    localRawFile
+                }
+
+                val finalFileSize = fileToEncrypt.length()
                 updateProgress(messageId, 0.50f)
 
-                val encryptionResult = MediaCrypto.encryptFile(appContext, compressedTempFile)
+                // 3. Encrypt file
+                currentStage = "Encrypting"
+                val encryptionResult = MediaCrypto.encryptFile(appContext, fileToEncrypt)
                 encryptedTempFile = encryptionResult.encryptedFile
 
-                // Wipe unencrypted compressed temp file immediately after encryption
+                // Wipe unencrypted temp files immediately after encryption
                 safeDeleteFile(compressedTempFile)
                 compressedTempFile = null
+                safeDeleteFile(rawTempFile)
+                rawTempFile = null
 
+                // 4. Upload encrypted blob to isolated Firebase Storage folder
+                currentStage = "Uploading"
                 val uploadResult = FirebaseMediaManager.uploadEncryptedViewOnceMedia(
                     encryptedFile = encryptedTempFile,
                     fileId = messageId
@@ -390,14 +436,12 @@ object ChatIsolate {
                 safeDeleteFile(encryptedTempFile)
                 encryptedTempFile = null
 
-                // Clean camera capture temp file if this came from in-app camera
-                deleteCameraCaptureIfTemporary(appContext, mediaUri)
-
                 if (uploadResult.isFailure) {
                     throw uploadResult.exceptionOrNull() ?: IllegalStateException("Upload failed")
                 }
 
-                // 1. Write encrypted media keys + caption ONLY to receiver's inbox node
+                // 5. Write encrypted media keys + caption ONLY to receiver's inbox node
+                currentStage = "Saving"
                 val inboxPayload = mutableMapOf<String, Any>(
                     "id" to messageId,
                     "send" to myCode,
@@ -411,7 +455,7 @@ object ChatIsolate {
                     inboxPayload["cap"] = cleanCaption
                 }
 
-                val inboxWritten = setRtdbValueSuspend(
+                val inboxResult = setRtdbValueSuspend(
                     database.reference
                         .child(RTDB_VIEW_ONCE_ROOT)
                         .child("inbox")
@@ -420,13 +464,13 @@ object ChatIsolate {
                     inboxPayload
                 )
 
-                if (!inboxWritten) {
+                if (inboxResult.isFailure) {
                     enqueueCleanupTask(appContext, "$TASK_DELETE_STORAGE|$messageId")
                     flushPendingCleanupTasks(appContext)
-                    throw IllegalStateException("Failed to deliver view once metadata")
+                    throw inboxResult.exceptionOrNull() ?: IllegalStateException("Failed to deliver metadata")
                 }
 
-                // 2. Write minimal status slip ONLY (no keys, no caption, no media) for sender
+                // 6. Write minimal status slip ONLY (no keys, no caption, no media) for sender
                 val statusPayload = mapOf<String, Any>(
                     "id" to messageId,
                     "send" to myCode,
@@ -462,10 +506,16 @@ object ChatIsolate {
             } catch (e: Exception) {
                 e.printStackTrace()
                 removeRecord(messageId)
+                val detail = e.localizedMessage?.take(90) ?: e.javaClass.simpleName
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(appContext, "Failed to send view once media", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        appContext,
+                        "View once failed ($currentStage): $detail",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             } finally {
+                safeDeleteFile(rawTempFile)
                 safeDeleteFile(compressedTempFile)
                 safeDeleteFile(encryptedTempFile)
                 clearProgress(messageId)
@@ -1109,14 +1159,14 @@ object ChatIsolate {
         }
     }
 
-    private suspend fun setRtdbValueSuspend(ref: DatabaseReference, value: Any): Boolean =
+    private suspend fun setRtdbValueSuspend(ref: DatabaseReference, value: Any): Result<Boolean> =
         suspendCancellableCoroutine { continuation ->
             ref.setValue(value)
                 .addOnSuccessListener {
-                    if (continuation.isActive) continuation.resume(true)
+                    if (continuation.isActive) continuation.resume(Result.success(true))
                 }
-                .addOnFailureListener {
-                    if (continuation.isActive) continuation.resume(false)
+                .addOnFailureListener { exception ->
+                    if (continuation.isActive) continuation.resume(Result.failure(exception))
                 }
         }
 
@@ -1174,10 +1224,13 @@ object ChatIsolate {
 
     private fun sweepTempFilesIfIdle(context: Context) {
         val activeFilePath = _activeViewerFlow.value?.mediaFile?.absolutePath
+        val activeTransferIds = _viewOnceProgressFlow.value.keys
         try {
             val dir = getTempDir(context)
             dir.listFiles()?.forEach { file ->
-                if (file.absolutePath != activeFilePath) {
+                val isProtected = file.absolutePath == activeFilePath ||
+                    activeTransferIds.any { id -> file.name.contains(id) }
+                if (!isProtected) {
                     runCatching { file.delete() }
                 }
             }
