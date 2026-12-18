@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +80,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -193,6 +195,26 @@ internal fun ChatMediaPreview(
     val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+
+    val isViewOnceArmed by ChatIsolate.isViewOnceArmedFlow.collectAsState()
+    var showViewOnceToastPill by remember(mediaUri) { mutableStateOf(false) }
+    var viewOnceToggleTrigger by remember(mediaUri) { mutableIntStateOf(0) }
+
+    DisposableEffect(mediaUri) {
+        onDispose {
+            ChatIsolate.resetViewOnceArmed()
+        }
+    }
+
+    LaunchedEffect(viewOnceToggleTrigger) {
+        if (viewOnceToggleTrigger > 0 && isViewOnceArmed) {
+            showViewOnceToastPill = true
+            delay(1800L)
+            showViewOnceToastPill = false
+        } else {
+            showViewOnceToastPill = false
+        }
+    }
 
     var captionFieldValue by remember(mediaUri) {
         mutableStateOf(
@@ -404,6 +426,7 @@ internal fun ChatMediaPreview(
                 if (!actionDispatched) {
                     actionDispatched = true
                     exoPlayer?.pause()
+                    ChatIsolate.resetViewOnceArmed()
                     onBackToGallery()
                 }
             }
@@ -627,6 +650,7 @@ internal fun ChatMediaPreview(
                         closeEmojiPickerImmediately()
                         focusManager.clearFocus()
                         keyboardController?.hide()
+                        ChatIsolate.resetViewOnceArmed()
                         onBackToGallery()
                     }
                 },
@@ -652,12 +676,43 @@ internal fun ChatMediaPreview(
                             Color.Black.copy(alpha = 0.62f)
                         )
                     )
-                )
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            AnimatedVisibility(
+                visible = showViewOnceToastPill,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1B1C24).copy(alpha = 0.92f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (mediaType == 2) "Video set to view once" else "Photo set to view once",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White,
+                        style = TextStyle(
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        )
+                    )
+                }
+            }
+
             MediaPreviewCaptionBar(
                 textFieldValue = captionFieldValue,
                 onTextFieldValueChange = { captionFieldValue = it },
                 isEmojiPickerOpen = isEmojiPickerOpen && !isWaitingForImeToShow,
+                isViewOnceArmed = isViewOnceArmed,
+                onToggleViewOnce = {
+                    ChatIsolate.toggleViewOnceArmed()
+                    viewOnceToggleTrigger++
+                },
                 onToggleEmojiPicker = {
                     if (isEmojiPickerOpen && !isWaitingForImeToShow) {
                         isWaitingForImeToHide = false
@@ -731,6 +786,8 @@ private fun MediaPreviewCaptionBar(
     textFieldValue: TextFieldValue,
     onTextFieldValueChange: (TextFieldValue) -> Unit,
     isEmojiPickerOpen: Boolean,
+    isViewOnceArmed: Boolean,
+    onToggleViewOnce: () -> Unit,
     onToggleEmojiPicker: () -> Unit,
     onInputClick: () -> Unit,
     onSend: () -> Unit
@@ -751,7 +808,7 @@ private fun MediaPreviewCaptionBar(
                 .heightIn(min = 48.dp, max = 120.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(inputSurfaceColor)
-                .padding(start = 10.dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
+                .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -827,6 +884,26 @@ private fun MediaPreviewCaptionBar(
                             }
                     )
                 }
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // WhatsApp-style View Once toggle on the right inside caption bar
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .bounceClick(scaleDown = 0.90f) {
+                        onToggleViewOnce()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                ViewOnceCircleIcon(
+                    isOpened = false,
+                    isArmedFilled = isViewOnceArmed,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
+                    size = 22.dp
+                )
             }
         }
 
