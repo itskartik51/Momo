@@ -1,5 +1,6 @@
 package com.personal.momo.UI_Screens.Chat.Preference
 
+import android.app.Activity
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -28,12 +29,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -64,6 +69,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -76,13 +82,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.personal.momo.UI_Screens.Chat.StatusItem
+import com.personal.momo.UI_Screens.Chat.ViewOnceCircleIcon
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.isActive
 import java.io.File
@@ -152,10 +163,44 @@ fun PrefPlayer(
     mediaFile: File? = null,
     isVideo: Boolean = false,
     caption: String? = null,
+    isViewOnce: Boolean = false,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    // Keep host Activity protected while View Once media is on screen
+    DisposableEffect(context, isViewOnce) {
+        if (!isViewOnce) return@DisposableEffect onDispose {}
+        val activityWindow = (context as? Activity)?.window
+        val hadSecureFlag = activityWindow?.let {
+            (it.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        } ?: false
+        activityWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (activityWindow != null && !hadSecureFlag) {
+                activityWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    // Auto-close and trigger cleanup if user switches app or locks screen during View Once
+    DisposableEffect(lifecycleOwner, isViewOnce) {
+        if (!isViewOnce) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                currentOnDismiss()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     BackHandler {
-        onDismiss()
+        currentOnDismiss()
     }
 
     val resolvedUri = remember(mediaUri, mediaPath, mediaFile) {
@@ -181,7 +226,7 @@ fun PrefPlayer(
     var areControlsVisible by remember { mutableStateOf(true) }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { currentOnDismiss() },
         properties = DialogProperties(
             dismissOnBackPress = true,
             dismissOnClickOutside = false,
@@ -191,7 +236,16 @@ fun PrefPlayer(
     ) {
         val dialogView = LocalView.current
         SideEffect {
-            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+            var dialogWindow = (dialogView as? DialogWindowProvider)?.window
+            var currentParent = dialogView.parent
+            while (dialogWindow == null && currentParent != null) {
+                if (currentParent is DialogWindowProvider) {
+                    dialogWindow = currentParent.window
+                    break
+                }
+                currentParent = currentParent.parent
+            }
+
             if (dialogWindow != null) {
                 WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
                 dialogWindow.setLayout(
@@ -202,6 +256,9 @@ fun PrefPlayer(
                 dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
                 dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
                 dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                if (isViewOnce) {
+                    dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
                 @Suppress("DEPRECATION")
                 dialogWindow.statusBarColor = AndroidColor.TRANSPARENT
                 @Suppress("DEPRECATION")
@@ -233,12 +290,14 @@ fun PrefPlayer(
                 VideoPlayerContent(
                     uri = resolvedUri,
                     caption = cleanCaption,
+                    isViewOnce = isViewOnce,
                     controlsVisible = areControlsVisible,
                     onToggleControls = { areControlsVisible = !areControlsVisible }
                 )
             } else {
                 PhotoViewerContent(
                     mediaTarget = resolvedUri ?: mediaPath ?: mediaFile,
+                    isViewOnce = isViewOnce,
                     onToggleControls = { areControlsVisible = !areControlsVisible }
                 )
 
@@ -256,17 +315,9 @@ fun PrefPlayer(
                                 .navigationBarsPadding()
                                 .padding(start = 18.dp, end = 18.dp, top = 26.dp, bottom = 12.dp)
                         ) {
-                            Text(
-                                text = cleanCaption,
-                                fontSize = 14.5.sp,
-                                lineHeight = 20.sp,
-                                color = Color.White.copy(alpha = 0.94f),
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                style = TextStyle(
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                            ExpandableCaptionText(
+                                caption = cleanCaption,
+                                isViewOnce = isViewOnce
                             )
                         }
                     }
@@ -279,25 +330,60 @@ fun PrefPlayer(
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopStart)
             ) {
-                Box(
+                Row(
                     modifier = Modifier
                         .statusBarsPadding()
-                        .padding(top = 16.dp, start = 16.dp)
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                        .bounceClick(scaleDown = 0.94f) {
-                            onDismiss()
-                        },
-                    contentAlignment = Alignment.Center
+                        .padding(top = 16.dp, start = 16.dp, end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = BackArrowIcon,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                            .bounceClick(scaleDown = 0.94f) {
+                                currentOnDismiss()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = BackArrowIcon,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    if (isViewOnce) {
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(18.dp))
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ViewOnceCircleIcon(
+                                tint = Color.White,
+                                isFilled = false,
+                                showNumber = true,
+                                size = 16.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isVideo) "View once video" else "View once photo",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White,
+                                style = TextStyle(
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -326,12 +412,75 @@ fun PrefPlayer(
 }
 
 @Composable
+private fun ExpandableCaptionText(
+    caption: String,
+    isViewOnce: Boolean,
+    modifier: Modifier = Modifier
+) {
+    var isExpanded by remember(caption) { mutableStateOf(false) }
+    var canExpand by remember(caption) { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+
+    Text(
+        text = caption,
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
+        color = Color.White.copy(alpha = 0.94f),
+        maxLines = if (isViewOnce && isExpanded) Int.MAX_VALUE else 3,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layoutResult ->
+            if (!isExpanded && layoutResult.hasVisualOverflow) {
+                canExpand = true
+            }
+        },
+        style = TextStyle(
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (isViewOnce && (canExpand || isExpanded)) {
+                    Modifier
+                        .then(
+                            if (isExpanded) {
+                                Modifier
+                                    .heightIn(max = 220.dp)
+                                    .verticalScroll(scrollState)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .bounceClick(scaleDown = 0.98f) {
+                            isExpanded = !isExpanded
+                        }
+                } else {
+                    Modifier
+                }
+            )
+    )
+}
+
+@Composable
 private fun PhotoViewerContent(
     mediaTarget: Any?,
+    isViewOnce: Boolean,
     onToggleControls: () -> Unit
 ) {
+    val context = LocalContext.current
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+
+    val imageModel = remember(mediaTarget, isViewOnce) {
+        if (isViewOnce && mediaTarget != null) {
+            ImageRequest.Builder(context)
+                .data(mediaTarget)
+                .memoryCachePolicy(CachePolicy.DISABLED)
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .build()
+        } else {
+            mediaTarget
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -366,7 +515,7 @@ private fun PhotoViewerContent(
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
-            model = mediaTarget,
+            model = imageModel,
             contentDescription = "Photo Preview",
             modifier = Modifier
                 .fillMaxSize()
@@ -385,10 +534,12 @@ private fun PhotoViewerContent(
 private fun VideoPlayerContent(
     uri: Uri?,
     caption: String,
+    isViewOnce: Boolean,
     controlsVisible: Boolean,
     onToggleControls: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
             repeatMode = Player.REPEAT_MODE_OFF
@@ -431,7 +582,20 @@ private fun VideoPlayerContent(
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
+            exoPlayer.pause()
             exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(exoPlayer, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -584,17 +748,9 @@ private fun VideoPlayerContent(
                     )
             ) {
                 if (caption.isNotEmpty()) {
-                    Text(
-                        text = caption,
-                        fontSize = 14.5.sp,
-                        lineHeight = 20.sp,
-                        color = Color.White.copy(alpha = 0.94f),
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(
-                            platformStyle = PlatformTextStyle(includeFontPadding = false)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+                    ExpandableCaptionText(
+                        caption = caption,
+                        isViewOnce = isViewOnce
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
