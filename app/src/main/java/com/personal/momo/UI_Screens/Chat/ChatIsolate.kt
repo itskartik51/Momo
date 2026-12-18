@@ -196,17 +196,17 @@ object ChatIsolate {
     private val _isViewOnceArmedFlow = MutableStateFlow(false)
     val isViewOnceArmedFlow: StateFlow<Boolean> = _isViewOnceArmedFlow.asStateFlow()
 
-    private val _viewOnceRecordsFlow = MutableStateFlow>(emptyMap())
-    val viewOnceRecordsFlow: StateFlow> = _viewOnceRecordsFlow.asStateFlow()
+    private val _viewOnceRecordsFlow = MutableStateFlow(emptyMap<String, ViewOnceRecord>())
+    val viewOnceRecordsFlow = _viewOnceRecordsFlow.asStateFlow()
 
-    private val _viewOnceMessagesFlow = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val _viewOnceMessagesFlow = MutableStateFlow(emptyList<ChatMessage>())
     val viewOnceMessagesFlow: StateFlow<List<ChatMessage>> = _viewOnceMessagesFlow.asStateFlow()
 
     private val _activeViewerFlow = MutableStateFlow<ActiveViewOnceViewer?>(null)
     val activeViewerFlow: StateFlow<ActiveViewOnceViewer?> = _activeViewerFlow.asStateFlow()
 
-    private val _viewOnceProgressFlow = MutableStateFlow>(emptyMap())
-    val viewOnceProgressFlow: StateFlow> = _viewOnceProgressFlow.asStateFlow()
+    private val _viewOnceProgressFlow = MutableStateFlow(emptyMap<String, Float>())
+    val viewOnceProgressFlow = _viewOnceProgressFlow.asStateFlow()
 
     fun isViewOnceMessage(message: ChatMessage): Boolean {
         return message.mediaType == MEDIA_TYPE_VIEW_ONCE_PHOTO ||
