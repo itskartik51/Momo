@@ -332,7 +332,8 @@ internal fun MessageBubbleRow(
     onSwipeToReply: (ChatMessage) -> Unit,
     onReplyClick: (String) -> Unit,
     onDoubleTapReact: (String, Offset) -> Unit = { _, _ -> },
-    onReactionBadgeClick: (ChatMessage) -> Unit = {}
+    onReactionBadgeClick: (ChatMessage) -> Unit = {},
+    onOpenViewOnce: (String) -> Unit = {}
 ) {
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
@@ -414,12 +415,15 @@ internal fun MessageBubbleRow(
     val isStatusReply = isStatusActive && (replyToStatus != null || message.replyToId?.startsWith("STATUS_") == true)
     val hasReply = (replyToMessage != null) || isStatusReply
 
+    val isViewOnce = ChatIsolate.isViewOnceMessage(message)
     val isSticker = message.mediaType == 3
     val isMedia = message.mediaType in 1..2
-    val pureEmojiCount = remember(message.text) { if (!isMedia && !isSticker) getPureEmojiCount(message.text) else 0 }
-    val isFloatingEmoji = !hasReply && !isMedia && !isSticker && (pureEmojiCount in 1..3)
+    val pureEmojiCount = remember(message.text, isMedia, isSticker, isViewOnce) {
+        if (!isMedia && !isSticker && !isViewOnce) getPureEmojiCount(message.text) else 0
+    }
+    val isFloatingEmoji = !hasReply && !isMedia && !isSticker && !isViewOnce && (pureEmojiCount in 1..3)
 
-    val hasReactions = message.reactions.isNotEmpty()
+    val hasReactions = !isViewOnce && message.reactions.isNotEmpty()
     val reactionBadgeOffsetY = if (isSticker && isLastInGroup) 18.dp else 14.dp
     val reactionTouchPadH = 14.dp
     val reactionTouchPadTop = 16.dp
@@ -447,8 +451,8 @@ internal fun MessageBubbleRow(
             .fillMaxWidth()
             .background(rowBackgroundColor)
             .onGloballyPositioned { rowCoords = it }
-            .pointerInput(message.id, isSelectionMode) {
-                if (isSelectionMode) return@pointerInput
+            .pointerInput(message.id, isSelectionMode, isViewOnce) {
+                if (isSelectionMode || isViewOnce) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var isHorizontalDrag = false
@@ -515,7 +519,7 @@ internal fun MessageBubbleRow(
                     }
                 }
             }
-            .pointerInput(message.id, isSelectionMode) {
+            .pointerInput(message.id, isSelectionMode, isViewOnce) {
                 detectChatTapGestures(
                     isSelectionMode = isSelectionMode,
                     onLongPress = {
@@ -526,7 +530,7 @@ internal fun MessageBubbleRow(
                             currentOnToggleSelect(message.id)
                         }
                     },
-                    onDoubleTap = if (!isSelectionMode) {
+                    onDoubleTap = if (!isSelectionMode && !isViewOnce) {
                         { tapOffset ->
                             val windowOffset = rowCoords?.localToWindow(tapOffset) ?: tapOffset
                             currentOnDoubleTapReact(message.id, windowOffset)
@@ -702,7 +706,17 @@ internal fun MessageBubbleRow(
                                 )
                                 .padding(start = innerTailPadStart, end = innerTailPadEnd)
                         ) {
-                            if (message.mediaType > 0) {
+                            if (isViewOnce) {
+                                ViewOnceBubbleContent(
+                                    message = message,
+                                    isOutgoing = isOutgoing,
+                                    isLastInGroup = isLastInGroup,
+                                    formattedTime = formattedTime,
+                                    isSelectionMode = isSelectionMode,
+                                    onToggleSelect = onToggleSelect,
+                                    onOpenViewOnce = onOpenViewOnce
+                                )
+                            } else if (message.mediaType > 0) {
                                 MediaBubbleMessageContent(
                                     message = message,
                                     replyToMessage = replyToMessage,
