@@ -207,6 +207,7 @@ object ChatEngine {
             if (boundMyCode != -1 && boundMyCode != currentCode) {
                 bindUserListeners(appContext, currentCode)
             }
+            ChatIsolate.start(appContext)
             return
         }
         isEngineRunning = true
@@ -214,6 +215,7 @@ object ChatEngine {
         engineScope.launch {
             ChatRepository.init(appContext)
             ChatScheduleManager.revealDueMessages(appContext)
+            ChatIsolate.start(appContext)
             val initialCode = getMySenderCode(appContext)
             bindUserListeners(appContext, initialCode)
             listenForNetworkReconnect(appContext)
