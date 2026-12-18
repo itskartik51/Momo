@@ -80,7 +80,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -98,7 +97,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.personal.momo.UI_Screens.Chat.Companion.CompanionSessionStore
 import com.personal.momo.UI_Screens.MomoPrimaryGradient
+import com.personal.momo.UI_Screens.MomoRedLight
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -197,22 +198,12 @@ internal fun ChatMediaPreview(
     val focusManager = LocalFocusManager.current
 
     val isViewOnceArmed by ChatIsolate.isViewOnceArmedFlow.collectAsState()
-    var showViewOnceToastPill by remember(mediaUri) { mutableStateOf(false) }
-    var viewOnceToggleTrigger by remember(mediaUri) { mutableIntStateOf(0) }
+    val showViewOnceToggle = !CompanionSessionStore.isGuestMode
 
     DisposableEffect(mediaUri) {
+        ChatIsolate.resetViewOnceArmed()
         onDispose {
             ChatIsolate.resetViewOnceArmed()
-        }
-    }
-
-    LaunchedEffect(viewOnceToggleTrigger) {
-        if (viewOnceToggleTrigger > 0 && isViewOnceArmed) {
-            showViewOnceToastPill = true
-            delay(1800L)
-            showViewOnceToastPill = false
-        } else {
-            showViewOnceToastPill = false
         }
     }
 
@@ -676,42 +667,16 @@ internal fun ChatMediaPreview(
                             Color.Black.copy(alpha = 0.62f)
                         )
                     )
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally
+                )
         ) {
-            AnimatedVisibility(
-                visible = showViewOnceToastPill,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .padding(bottom = 8.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1B1C24).copy(alpha = 0.92f))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (mediaType == 2) "Video set to view once" else "Photo set to view once",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White,
-                        style = TextStyle(
-                            platformStyle = PlatformTextStyle(includeFontPadding = false)
-                        )
-                    )
-                }
-            }
-
             MediaPreviewCaptionBar(
                 textFieldValue = captionFieldValue,
                 onTextFieldValueChange = { captionFieldValue = it },
                 isEmojiPickerOpen = isEmojiPickerOpen && !isWaitingForImeToShow,
+                showViewOnceToggle = showViewOnceToggle,
                 isViewOnceArmed = isViewOnceArmed,
                 onToggleViewOnce = {
-                    ChatIsolate.toggleViewOnceArmed()
-                    viewOnceToggleTrigger++
+                    ChatIsolate.setViewOnceArmed(!isViewOnceArmed)
                 },
                 onToggleEmojiPicker = {
                     if (isEmojiPickerOpen && !isWaitingForImeToShow) {
@@ -786,6 +751,7 @@ private fun MediaPreviewCaptionBar(
     textFieldValue: TextFieldValue,
     onTextFieldValueChange: (TextFieldValue) -> Unit,
     isEmojiPickerOpen: Boolean,
+    showViewOnceToggle: Boolean,
     isViewOnceArmed: Boolean,
     onToggleViewOnce: () -> Unit,
     onToggleEmojiPicker: () -> Unit,
@@ -808,7 +774,12 @@ private fun MediaPreviewCaptionBar(
                 .heightIn(min = 48.dp, max = 120.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(inputSurfaceColor)
-                .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                .padding(
+                    start = 10.dp,
+                    end = if (showViewOnceToggle) 10.dp else 16.dp,
+                    top = 7.dp,
+                    bottom = 7.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -886,24 +857,27 @@ private fun MediaPreviewCaptionBar(
                 }
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
+            if (showViewOnceToggle) {
+                Spacer(modifier = Modifier.width(6.dp))
 
-            // WhatsApp-style View Once toggle on the right inside caption bar
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .bounceClick(scaleDown = 0.90f) {
-                        onToggleViewOnce()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                ViewOnceCircleIcon(
-                    isOpened = false,
-                    isArmedFilled = isViewOnceArmed,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
-                    size = 22.dp
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .bounceClick(scaleDown = 0.90f) {
+                            onToggleViewOnce()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    ViewOnceCircleIcon(
+                        tint = if (isViewOnceArmed) MomoRedLight else inactiveTint,
+                        isFilled = isViewOnceArmed,
+                        showNumber = true,
+                        size = 23.dp,
+                        numberColor = if (isViewOnceArmed) Color.White else inactiveTint
+                    )
+                }
             }
         }
 
