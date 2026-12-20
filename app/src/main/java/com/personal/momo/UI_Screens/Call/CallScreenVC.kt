@@ -39,12 +39,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -178,8 +181,8 @@ internal fun VideoCallStage(
             val freeMinY = marginPx
             val freeMaxY = (screenHeightPx - pipHeightPx - marginPx).coerceAtLeast(freeMinY)
 
-            // Safe bounds when top header & bottom control deck are visible
-            val controlsTopSafeY = with(density) { 94.dp.toPx() }
+            // Safe bounds when top header (including quality capsule) & bottom control deck are visible
+            val controlsTopSafeY = with(density) { 136.dp.toPx() }
             val controlsBottomSafeY = (screenHeightPx - pipHeightPx - with(density) { 216.dp.toPx() })
                 .coerceAtLeast(controlsTopSafeY)
 
@@ -293,6 +296,7 @@ internal fun VideoCallStage(
  * Single Native Android System Picture-in-Picture View:
  * - Full-bleed partner video with no bottom black strip
  * - Clean live call timer / stage pill at top-left
+ * - Plain white quality label at top-right (540p • 180p, no capsule)
  * - Sharp rectangular self-view preview in bottom-right corner
  * - Tapping PiP window triggers Android's native center Expand control
  */
@@ -327,6 +331,14 @@ internal fun SystemPipVideoView(
         CallManager.isPeerConnected -> formatCallDuration(secondsElapsed)
         else -> CallManager.connectionStage.removeSuffix("...").ifBlank { "Calling" }
     }
+
+    val outQualityP = CallManager.outgoingQualityP
+    val inQualityP = CallManager.incomingQualityP
+    val showPipQuality = isVideoMode && CallManager.isPeerConnected &&
+        (outQualityP > 0 || inQualityP > 0 || remoteVideoTrack != null || localVideoTrack != null)
+    val pipOutLabel = if (outQualityP > 0) "${outQualityP}p" else "--"
+    val pipInLabel = if (inQualityP > 0) "${inQualityP}p" else "--"
+    val pipQualityText = "$pipOutLabel • $pipInLabel"
 
     BoxWithConstraints(
         modifier = Modifier
@@ -375,21 +387,50 @@ internal fun SystemPipVideoView(
             }
         }
 
-        // 2. Top-Left Live Call Timer / Stage Pill
-        Box(
+        // 2. Top Row: Live Call Timer / Stage Pill (Left) + Plain Quality Text (Right)
+        Row(
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(8.dp)
-                .clip(RoundedCornerShape(50.dp))
-                .background(Color.Black.copy(alpha = 0.55f))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = pipStatusBadgeText,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = pipStatusBadgeText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            if (showPipQuality) {
+                Text(
+                    text = pipQualityText,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.85f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 4f
+                        )
+                    ),
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            }
         }
 
         // 3. Bottom-Right Sharp Rectangular Self-View inside System PiP
