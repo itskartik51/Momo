@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -225,6 +226,14 @@ fun ActiveCallScreen(
         label = "LatencyColor"
     )
 
+    val outQualityP = CallManager.outgoingQualityP
+    val inQualityP = CallManager.incomingQualityP
+    val showQualityCapsule = isVideoMode && CallManager.isPeerConnected &&
+        (outQualityP > 0 || inQualityP > 0 || remoteVideoTrack != null || localVideoTrack != null)
+    val outQualityLabel = if (outQualityP > 0) "${outQualityP}p" else "--"
+    val inQualityLabel = if (inQualityP > 0) "${inQualityP}p" else "--"
+    val videoQualityCapsuleText = "↑ $outQualityLabel  •  ↓ $inQualityLabel"
+
     // Subtle ambient pulse for Voice Mode avatar
     val pulseTransition = rememberInfiniteTransition(label = "AvatarPulse")
     val pulseScale by pulseTransition.animateFloat(
@@ -346,7 +355,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 2. Top Bar (Minimize Button + True-Centered Caller Info once live video arrives + Latency & Audio Pill)
+        // 2. Top Bar (Minimize Button + Quality Capsule + True-Centered Caller Info + Latency & Audio Pill)
         AnimatedVisibility(
             visible = !isVideoMode || areVideoControlsVisible,
             enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
@@ -361,24 +370,48 @@ fun ActiveCallScreen(
                     .statusBarsPadding()
                     .padding(top = 12.dp, start = 16.dp, end = 16.dp)
             ) {
-                // Minimize to System PiP Button
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF242529).copy(alpha = 0.88f))
-                        .bounceClick(scaleDown = 0.90f) {
-                            onMinimizeCall()
-                        },
-                    contentAlignment = Alignment.Center
+                // Left Column: Minimize Button + Outgoing/Incoming Quality Capsule underneath
+                Column(
+                    horizontalAlignment = Alignment.Start,
+                    modifier = Modifier.align(Alignment.TopStart)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Minimize Call",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF242529).copy(alpha = 0.88f))
+                            .bounceClick(scaleDown = 0.90f) {
+                                onMinimizeCall()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Minimize Call",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    if (showQualityCapsule) {
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50.dp))
+                                .background(Color(0xFF242529).copy(alpha = 0.88f))
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = videoQualityCapsuleText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
 
                 // True Screen-Center Partner Name + Timer once remote video is active
@@ -386,7 +419,7 @@ fun ActiveCallScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .align(Alignment.Center)
+                            .align(Alignment.TopCenter)
                             .padding(horizontal = 122.dp)
                     ) {
                         Text(
@@ -411,7 +444,9 @@ fun ActiveCallScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.align(Alignment.CenterEnd)
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .heightIn(min = 38.dp)
                 ) {
                     if (isVideoMode) {
                         val audioIcon = when (AudioMan.currentDevice) {
