@@ -50,7 +50,7 @@ import kotlin.math.roundToInt
  * Self-contained Native WebRTC Engine:
  * - 100% Pure UDP Cloudflare TURN relay (zero TCP head-of-line blocking)
  * - H.264 #1 hardware codec lock (VP9 removed, VP8 kept only as last-resort backup)
- * - 960x540 @ 24fps capture with 4-gear adaptive bitrate/FPS/resolution ladder (750 -> 360 -> 170 -> 85 kbps)
+ * - 960x540 @ 24fps capture with 4-gear adaptive bitrate/resolution ladder (540p -> 360p -> 270p -> 144p @ 24fps target)
  * - 3-metric network brain (RTT + Packet Loss % + Available Outgoing Bitrate) with asymmetric anti-flapping
  * - Audio-First VIP QoS with untouched voice clarity & zero-upload audio mute
  * - Live Android NetworkCallback watchdog + auto-retry for seamless Wi-Fi <-> Mobile Data handover
@@ -87,9 +87,9 @@ object WebRtcEngine {
         val scaleDownBy: Double,
         val degradation: RtpParameters.DegradationPreference
     ) {
-        SURVIVAL(1, 85_000, 12, 3.0, RtpParameters.DegradationPreference.BALANCED),
-        LOW(2, 170_000, 15, 2.0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
-        BALANCED(3, 360_000, 20, 1.5, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        SURVIVAL(1, 85_000, 24, 3.75, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        LOW(2, 170_000, 24, 2.0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        BALANCED(3, 360_000, 24, 1.5, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
         CRISP(4, 750_000, 24, 1.0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE);
 
         companion object {
@@ -135,6 +135,8 @@ object WebRtcEngine {
     private var badDownTicks: Int = 0
     private var prevRemotePacketsLost: Long = -1L
     private var prevOutboundPacketsSent: Long = -1L
+    private var prevInboundFramesDecoded: Long = -1L
+    private var inboundFrozenTicks: Int = 0
 
     // Reactive Compose Video Tracks for Live Renderers
     var localVideoTrackState by mutableStateOf<VideoTrack?>(null)
@@ -147,6 +149,7 @@ object WebRtcEngine {
     private var isRemoteDescriptionSet = false
     private var isCallerRole = false
     private var isMutedState = false
+    @Volatile
     private var currentCallType: String = "audio"
 
     private var cachedUdpTurnServers: List<PeerConnection.IceServer> = emptyList()
@@ -171,6 +174,7 @@ object WebRtcEngine {
     var onPeerConnected: (() -> Unit)? = null
     var onPeerDisconnected: (() -> Unit)? = null
     var onLatencyUpdated: ((latencyMs: Int) -> Unit)? = null
+    var onVideoQualityUpdated: ((outgoingP: Int, incomingP: Int) -> Unit)? = null
     var onConnectionFailed: (() -> Unit)? = null
     var onNetworkRecoveryNeeded: ((isCaller: Boolean, reason: String) -> Unit)? = null
 
@@ -394,6 +398,7 @@ object WebRtcEngine {
             cleanupLocalVideoInternal(pc)
             mainHandler.post {
                 remoteVideoTrackState = null
+                onVideoQualityUpdated?.invoke(0, 0)
             }
             if (pc != null && sendRenegotiationOffer) {
                 createAndSendOfferInternal(pc, iceRestart = false)
@@ -408,6 +413,24 @@ object WebRtcEngine {
         badDownTicks = 0
         prevRemotePacketsLost = -1L
         prevOutboundPacketsSent = -1L
+        prevInboundFramesDecoded = -1L
+        inboundFrozenTicks = 0
+    }
+
+    private fun normalizeResolutionP(width: Int, height: Int): Int {
+        if (width <= 0 || height <= 0) return 0
+        val shortSide = minOf(width, height)
+        return when {
+            abs(shortSide - 1080) <= 16 -> 1080
+            abs(shortSide - 720) <= 16 -> 720
+            abs(shortSide - 540) <= 12 -> 540
+            abs(shortSide - 480) <= 12 -> 480
+            abs(shortSide - 360) <= 12 -> 360
+            abs(shortSide - 270) <= 12 -> 270
+            abs(shortSide - 180) <= 12 -> 180
+            abs(shortSide - 144) <= 12 -> 144
+            else -> shortSide
+        }
     }
 
     private fun attachLocalVideoInternal(
@@ -953,6 +976,7 @@ object WebRtcEngine {
         cleanupLocalVideoInternal(peerConnection)
         mainHandler.post {
             remoteVideoTrackState = null
+            onVideoQualityUpdated?.invoke(0, 0)
         }
 
         localAudioSender = null
@@ -1105,6 +1129,11 @@ object WebRtcEngine {
                             var fractionLostFromRemote: Double? = null
                             var totalRemoteLost: Long = -1L
                             var totalOutboundSent: Long = -1L
+                            var outWidth = 0
+                            var outHeight = 0
+                            var inWidth = 0
+                            var inHeight = 0
+                            var inFramesDecoded = -1L
 
                             for (stats in report.statsMap.values) {
                                 when (stats.type) {
@@ -1153,6 +1182,29 @@ object WebRtcEngine {
                                                 totalOutboundSent = sent
                                             }
                                         }
+                                        if (currentCallType == "video" && kind.equals("video", ignoreCase = true)) {
+                                            val w = (stats.members["frameWidth"] as? Number)?.toInt() ?: 0
+                                            val h = (stats.members["frameHeight"] as? Number)?.toInt() ?: 0
+                                            if (w > 0 && h > 0) {
+                                                outWidth = w
+                                                outHeight = h
+                                            }
+                                        }
+                                    }
+                                    "inbound-rtp" -> {
+                                        val kind = (stats.members["kind"] ?: stats.members["mediaType"]) as? String
+                                        if (currentCallType == "video" && kind.equals("video", ignoreCase = true)) {
+                                            val w = (stats.members["frameWidth"] as? Number)?.toInt() ?: 0
+                                            val h = (stats.members["frameHeight"] as? Number)?.toInt() ?: 0
+                                            if (w > 0 && h > 0) {
+                                                inWidth = w
+                                                inHeight = h
+                                            }
+                                            val decoded = (stats.members["framesDecoded"] as? Number)?.toLong()
+                                            if (decoded != null && decoded >= 0L) {
+                                                inFramesDecoded = decoded
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1172,15 +1224,46 @@ object WebRtcEngine {
                             }
 
                             if (rttMs > 0) {
+                                val rawOutP = normalizeResolutionP(outWidth, outHeight)
+                                val rawInP = normalizeResolutionP(inWidth, inHeight)
                                 webrtcExecutor.execute {
                                     adaptVideoGearForMetrics(
                                         rttMs = rttMs,
                                         packetLossPercent = packetLossPercent,
                                         availableOutgoingBitrateBps = availableOutgoingBitrateBps
                                     )
-                                }
-                                mainHandler.post {
-                                    onLatencyUpdated?.invoke(rttMs)
+                                    val resolvedInP = if (currentCallType == "video" && rawInP > 0) {
+                                        if (inFramesDecoded >= 0L) {
+                                            if (prevInboundFramesDecoded >= 0L && inFramesDecoded == prevInboundFramesDecoded) {
+                                                inboundFrozenTicks++
+                                            } else {
+                                                inboundFrozenTicks = 0
+                                            }
+                                            prevInboundFramesDecoded = inFramesDecoded
+                                            if (inboundFrozenTicks >= 2) 0 else rawInP
+                                        } else {
+                                            rawInP
+                                        }
+                                    } else {
+                                        prevInboundFramesDecoded = inFramesDecoded
+                                        inboundFrozenTicks = 0
+                                        0
+                                    }
+                                    mainHandler.post {
+                                        onLatencyUpdated?.invoke(rttMs)
+                                        val isVideoCall = currentCallType == "video"
+                                        val effectiveOutP = if (isVideoCall && isCameraEnabledState && localVideoTrackState != null) {
+                                            rawOutP
+                                        } else {
+                                            0
+                                        }
+                                        val effectiveInP = if (isVideoCall && remoteVideoTrackState != null) {
+                                            resolvedInP
+                                        } else {
+                                            0
+                                        }
+                                        onVideoQualityUpdated?.invoke(effectiveOutP, effectiveInP)
+                                    }
                                 }
                             }
                         }
