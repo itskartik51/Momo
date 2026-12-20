@@ -66,7 +66,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -82,6 +84,7 @@ import coil.compose.AsyncImage
 import com.personal.momo.Cache.CacheManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefNameManager
 import com.personal.momo.UI_Screens.Chat.Preference.PrefProfileManager
+import com.personal.momo.UI_Screens.MomoPrimaryGradient
 import com.personal.momo.UI_Screens.bounceClick
 import kotlinx.coroutines.delay
 
@@ -714,8 +717,8 @@ fun ActiveCallScreen(
                     "Your camera will turn off and call will continue in audio mode."
                 },
                 positiveLabel = "Switch",
-                positiveColor = if (isSwitchingToVideo) Color(0xFF50FF8A) else Color.White,
-                positiveTextColor = Color(0xFF121214),
+                positiveBrush = if (isSwitchingToVideo) MomoPrimaryGradient else SolidColor(Color.White),
+                positiveTextColor = if (isSwitchingToVideo) Color.White else Color(0xFF121214),
                 onDismiss = { confirmSwitchTarget = null },
                 onConfirm = {
                     confirmSwitchTarget = null
@@ -737,8 +740,8 @@ fun ActiveCallScreen(
                 subtitle = "Accept to turn on your camera and switch to video.",
                 positiveLabel = "Accept",
                 negativeLabel = "Decline",
-                positiveColor = Color(0xFF50FF8A),
-                positiveTextColor = Color(0xFF121214),
+                positiveBrush = MomoPrimaryGradient,
+                positiveTextColor = Color.White,
                 onDismiss = {
                     CallManager.declineIncomingVideoSwitch()
                 },
@@ -801,7 +804,7 @@ private fun CallModeConfirmationOverlay(
     subtitle: String,
     positiveLabel: String,
     negativeLabel: String = "Cancel",
-    positiveColor: Color,
+    positiveBrush: Brush,
     positiveTextColor: Color,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
@@ -899,7 +902,7 @@ private fun CallModeConfirmationOverlay(
                             .weight(1f)
                             .height(46.dp)
                             .clip(RoundedCornerShape(50.dp))
-                            .background(positiveColor)
+                            .background(positiveBrush)
                             .bounceClick(scaleDown = 0.93f) {
                                 onConfirm()
                             },
