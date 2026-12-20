@@ -68,6 +68,8 @@ object CallManager {
     var currentChannelName by mutableStateOf("momo_private_voice_room")
     var currentCallType by mutableStateOf("audio")
     var latencyMs by mutableIntStateOf(0)
+    var outgoingQualityP by mutableIntStateOf(0)
+    var incomingQualityP by mutableIntStateOf(0)
     var isMuted by mutableStateOf(false)
 
     private var activeCallerCode: Int = 1
@@ -183,6 +185,11 @@ object CallManager {
 
         WebRtcEngine.onLatencyUpdated = { latency ->
             if (latency > 0) latencyMs = latency
+        }
+
+        WebRtcEngine.onVideoQualityUpdated = { outP, inP ->
+            outgoingQualityP = outP
+            incomingQualityP = inP
         }
 
         WebRtcEngine.onConnectionFailed = {
@@ -402,6 +409,8 @@ object CallManager {
         val ctx = context.applicationContext
         currentCallType = "audio"
         isVideoMode = false
+        outgoingQualityP = 0
+        incomingQualityP = 0
         AudioMan.setSpeakerMode(ctx, false)
         WebRtcEngine.downgradeToVoiceCall(sendRenegotiationOffer = sendRenegotiationOffer)
         try {
@@ -692,6 +701,8 @@ object CallManager {
         modeSwitchFeedbackMessage = null
         isMuted = false
         latencyMs = 120
+        outgoingQualityP = 0
+        incomingQualityP = 0
         currentChannelName = channelName
         isCallActive = true
         isConnecting = false
@@ -763,6 +774,8 @@ object CallManager {
         connectionStage = "Connecting..."
         isMuted = false
         latencyMs = 120
+        outgoingQualityP = 0
+        incomingQualityP = 0
 
         FirestoreCallService.updateCallStatus("accepted")
         startModeSwitchObserver(ctx)
@@ -853,6 +866,8 @@ object CallManager {
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
+        outgoingQualityP = 0
+        incomingQualityP = 0
     }
 
     fun resetAudioAndCallState(context: Context) {
@@ -882,6 +897,8 @@ object CallManager {
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
+        outgoingQualityP = 0
+        incomingQualityP = 0
     }
 
     private fun leaveCallSilently(context: Context) {
@@ -908,6 +925,8 @@ object CallManager {
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
+        outgoingQualityP = 0
+        incomingQualityP = 0
     }
 
     fun observeCallLogs(onLogsUpdated: (List<CallLogItem>) -> Unit) =
