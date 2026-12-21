@@ -175,6 +175,7 @@ fun ActiveCallScreen(
 
     val isVideoMode = CallManager.isVideoMode
     val isPartnerMuted = CallManager.isPartnerMuted
+    val isPartnerCameraOn = CallManager.isPartnerCameraOn
     val incomingModeRequest = CallManager.incomingModeSwitchRequest
 
     // Auto-hide controls after 3.5 seconds when in Video mode & no popup is open
@@ -236,8 +237,8 @@ fun ActiveCallScreen(
         label = "LatencyColor"
     )
 
-    val outQualityP = CallManager.outgoingQualityP
-    val inQualityP = CallManager.incomingQualityP
+    val outQualityP = if (isCameraEnabled) CallManager.outgoingQualityP else 0
+    val inQualityP = if (isPartnerCameraOn) CallManager.incomingQualityP else 0
     val showQualityCapsule = isVideoMode && CallManager.isPeerConnected &&
         (outQualityP > 0 || inQualityP > 0 || remoteVideoTrack != null || localVideoTrack != null)
     val outQualityLabel = if (outQualityP > 0) "${outQualityP}p" else "--"
@@ -297,6 +298,7 @@ fun ActiveCallScreen(
                 localVideoTrack = localVideoTrack,
                 isFrontCamera = isFrontCamera,
                 isCameraEnabled = isCameraEnabled,
+                isPartnerCameraOn = isPartnerCameraOn,
                 areVideoControlsVisible = areVideoControlsVisible,
                 avatarUrl = avatarUrl,
                 partnerDisplayName = partnerDisplayName,
@@ -705,7 +707,7 @@ fun ActiveCallScreen(
                                     inactiveTint = inactiveCircleTint,
                                     onClick = {
                                         controlsTouchCounter++
-                                        WebRtcEngine.setCameraEnabled(!isCameraEnabled)
+                                        CallManager.toggleCamera(context)
                                     }
                                 )
 
