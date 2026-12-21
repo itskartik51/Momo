@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -242,13 +243,58 @@ internal fun ChatInputBar(
 
     // Compose 1.7 TextFieldState is required so EditorInfo advertises image/* MIME types to Gboard
     val textFieldState = rememberTextFieldState(initialText = textFieldValue.text)
+    val currentTextFieldValue by rememberUpdatedState(textFieldValue)
+    val currentOnTextFieldValueChange by rememberUpdatedState(onTextFieldValueChange)
+    val pendingEmittedToParent = remember { ArrayDeque<TextFieldValue>() }
+    var pendingKeyboardShow by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isEmojiPickerOpen, pendingKeyboardShow) {
+        if (!isEmojiPickerOpen && pendingKeyboardShow) {
+            pendingKeyboardShow = false
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
 
     LaunchedEffect(textFieldValue) {
+        val matchedIndex = pendingEmittedToParent.indexOfLast { it == textFieldValue }
+        if (matchedIndex >= 0) {
+            repeat(matchedIndex + 1) {
+                if (pendingEmittedToParent.isNotEmpty()) {
+                    pendingEmittedToParent.removeFirst()
+                }
+            }
+            return@LaunchedEffect
+        }
+        pendingEmittedToParent.clear()
+
         val currentStateText = textFieldState.text.toString()
         val currentSelection = textFieldState.selection
         if (currentStateText != textFieldValue.text || currentSelection != textFieldValue.selection) {
             textFieldState.edit {
-                replace(0, length, textFieldValue.text)
+                val oldText = toString()
+                val newText = textFieldValue.text
+                if (oldText != newText) {
+                    var prefixLen = 0
+                    val minLen = minOf(oldText.length, newText.length)
+                    while (prefixLen < minLen && oldText[prefixLen] == newText[prefixLen]) {
+                        prefixLen++
+                    }
+                    var oldEnd = oldText.length
+                    var newEnd = newText.length
+                    while (oldEnd > prefixLen && newEnd > prefixLen && oldText[oldEnd - 1] == newText[newEnd - 1]) {
+                        oldEnd--
+                        newEnd--
+                    }
+                    if (prefixLen > 0 && Character.isHighSurrogate(oldText[prefixLen - 1])) {
+                        prefixLen--
+                    }
+                    while (oldEnd < oldText.length && Character.isLowSurrogate(oldText[oldEnd])) {
+                        oldEnd++
+                        newEnd++
+                    }
+                    replace(prefixLen, oldEnd, newText.substring(prefixLen, newEnd))
+                }
                 val safeStart = textFieldValue.selection.start.coerceIn(0, length)
                 val safeEnd = textFieldValue.selection.end.coerceIn(0, length)
                 selection = TextRange(safeStart, safeEnd)
@@ -259,13 +305,17 @@ internal fun ChatInputBar(
     LaunchedEffect(textFieldState) {
         snapshotFlow { textFieldState.text.toString() to textFieldState.selection }
             .collect { (newText, newSel) ->
-                if (newText != textFieldValue.text || newSel != textFieldValue.selection) {
-                    onTextFieldValueChange(
-                        TextFieldValue(
-                            text = newText,
-                            selection = newSel
-                        )
+                val latestParent = currentTextFieldValue
+                if (newText != latestParent.text || newSel != latestParent.selection) {
+                    val updated = TextFieldValue(
+                        text = newText,
+                        selection = newSel
                     )
+                    if (pendingEmittedToParent.size >= 12) {
+                        pendingEmittedToParent.removeFirst()
+                    }
+                    pendingEmittedToParent.addLast(updated)
+                    currentOnTextFieldValueChange(updated)
                 }
             }
     }
@@ -376,7 +426,9 @@ internal fun ChatInputBar(
                         .size(34.dp)
                         .clip(CircleShape)
                         .bounceClick(scaleDown = 0.90f) {
-                            focusRequester.requestFocus()
+                            if (isEmojiPickerOpen) {
+                                pendingKeyboardShow = true
+                            }
                             onToggleEmojiPicker()
                         },
                     contentAlignment = Alignment.Center
@@ -410,6 +462,7 @@ internal fun ChatInputBar(
 
                     BasicTextField(
                         state = textFieldState,
+                        readOnly = isEmojiPickerOpen,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
@@ -438,9 +491,8 @@ internal fun ChatInputBar(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
                                 ) {
+                                    pendingKeyboardShow = true
                                     onInputClick()
-                                    focusRequester.requestFocus()
-                                    keyboardController?.show()
                                 }
                         )
                     }
