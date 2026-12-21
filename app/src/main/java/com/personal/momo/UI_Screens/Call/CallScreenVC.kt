@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -70,7 +71,8 @@ import kotlin.math.roundToInt
  * - Full-screen remote video with clean gradient readability scrims
  * - Calling / Ringing / Connecting avatar stage until remote video frames arrive
  * - Direct frameless sharp rectangular self-view camera preview that smoothly shifts
- *   to avoid top/bottom controls and returns to the exact user-preferred spot when controls hide.
+ *   only when overlapping measured top/bottom controls and returns to the exact
+ *   user-preferred spot when controls hide.
  */
 @Composable
 internal fun VideoCallStage(
@@ -83,7 +85,9 @@ internal fun VideoCallStage(
     partnerDisplayName: String,
     callStatusText: String,
     screenWidthPx: Float,
-    screenHeightPx: Float
+    screenHeightPx: Float,
+    topControlsHeightPx: Float = 0f,
+    bottomControlsHeightPx: Float = 0f
 ) {
     val density = LocalDensity.current
 
@@ -176,15 +180,25 @@ internal fun VideoCallStage(
             val pipWidthPx = with(density) { pipWidthDp.toPx() }
             val pipHeightPx = with(density) { pipHeightDp.toPx() }
             val marginPx = with(density) { 16.dp.toPx() }
+            val controlsGapPx = with(density) { 12.dp.toPx() }
 
             // Full-screen free bounds when controls are hidden
             val freeMinY = marginPx
             val freeMaxY = (screenHeightPx - pipHeightPx - marginPx).coerceAtLeast(freeMinY)
 
-            // Safe bounds when top header (including quality capsule) & bottom control deck are visible
-            val controlsTopSafeY = with(density) { 136.dp.toPx() }
-            val controlsBottomSafeY = (screenHeightPx - pipHeightPx - with(density) { 216.dp.toPx() })
-                .coerceAtLeast(controlsTopSafeY)
+            // Safe bounds derived from actual measured top bar & bottom control deck heights (+12.dp gap)
+            val controlsTopSafeY = if (topControlsHeightPx > 0f) {
+                (topControlsHeightPx + controlsGapPx).coerceAtLeast(freeMinY)
+            } else {
+                with(density) { 96.dp.toPx() }.coerceAtLeast(freeMinY)
+            }
+            val controlsBottomSafeY = if (bottomControlsHeightPx > 0f) {
+                (screenHeightPx - bottomControlsHeightPx - controlsGapPx - pipHeightPx)
+                    .coerceAtLeast(controlsTopSafeY)
+            } else {
+                (screenHeightPx - pipHeightPx - with(density) { 248.dp.toPx() })
+                    .coerceAtLeast(controlsTopSafeY)
+            }
 
             // Default position: Bottom-Right corner
             var userPreferredX by remember {
@@ -297,6 +311,7 @@ internal fun VideoCallStage(
  * - Full-bleed partner video with no bottom black strip
  * - Clean live call timer / stage pill at top-left
  * - Plain white quality label at top-right (540p • 180p, no capsule)
+ * - Plain white partner mic-off icon at bottom-left when partner is muted (no capsule)
  * - Sharp rectangular self-view preview in bottom-right corner
  * - Tapping PiP window triggers Android's native center Expand control
  */
@@ -332,6 +347,7 @@ internal fun SystemPipVideoView(
         else -> CallManager.connectionStage.removeSuffix("...").ifBlank { "Calling" }
     }
 
+    val isPartnerMuted = CallManager.isPartnerMuted
     val outQualityP = CallManager.outgoingQualityP
     val inQualityP = CallManager.incomingQualityP
     val showPipQuality = isVideoMode && CallManager.isPeerConnected &&
@@ -433,7 +449,32 @@ internal fun SystemPipVideoView(
             }
         }
 
-        // 3. Bottom-Right Sharp Rectangular Self-View inside System PiP
+        // 3. Bottom-Left Partner Mic-Off Indicator (only when partner is muted, no capsule)
+        if (isPartnerMuted) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MicOff,
+                    contentDescription = null,
+                    tint = Color.Black.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .offset(y = 1.dp)
+                        .size(17.dp)
+                )
+                Icon(
+                    imageVector = Icons.Default.MicOff,
+                    contentDescription = "Partner Muted",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        // 4. Bottom-Right Sharp Rectangular Self-View inside System PiP
         if (isVideoMode && localVideoTrack != null) {
             Box(
                 modifier = Modifier
