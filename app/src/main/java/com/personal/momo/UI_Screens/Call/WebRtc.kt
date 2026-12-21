@@ -50,8 +50,9 @@ import kotlin.math.roundToInt
  * Self-contained Native WebRTC Engine:
  * - 100% Pure UDP Cloudflare TURN relay (zero TCP head-of-line blocking)
  * - H.264 #1 hardware codec lock (VP9 removed, VP8 kept only as last-resort backup)
- * - 960x540 @ 24fps capture with 4-gear adaptive bitrate/resolution ladder (540p -> 360p -> 270p -> 144p @ 24fps target)
- * - 3-metric network brain (RTT + Packet Loss % + Available Outgoing Bitrate) with asymmetric anti-flapping
+ * - 960x540 @ 24fps capture with smooth 4-gear ladder (100 / 220 / 480 / 1100 kbps @ 24fps target)
+ * - 3-Rule Smart System (dynamic baseline RTT, 3-zone hysteresis + pipe headroom, anti-oscillation cooldown)
+ * - Verified RtpSender.setParameters() result handling with clean retry
  * - Audio-First VIP QoS with untouched voice clarity & zero-upload audio mute
  * - Live Android NetworkCallback watchdog + auto-retry for seamless Wi-Fi <-> Mobile Data handover
  */
@@ -62,35 +63,45 @@ object WebRtcEngine {
     private const val TURN_CACHE_DURATION_MS = 12 * 60 * 60 * 1000L // 12 hours
     private const val NATIVE_AUDIO_SAMPLE_RATE = 48_000
 
-    // Low-data, crisp mobile video capture & SDP downlink cap
+    // Crisp mobile video capture & SDP downlink cap
     private const val VIDEO_CAPTURE_WIDTH = 960
     private const val VIDEO_CAPTURE_HEIGHT = 540
     private const val VIDEO_CAPTURE_FPS = 24
-    private const val VIDEO_SDP_CAP_KBPS = 750
+    private const val VIDEO_SDP_CAP_KBPS = 1100
 
     // Adaptive Video Bitrate Floor & Audio Headroom Reserve
     private const val VIDEO_MIN_BITRATE_BPS = 45_000
     private const val AUDIO_RESERVE_BPS = 34_000
 
-    // Anti-Flapping Hysteresis & Reconnect Timing
+    // Polling, Reconnect & 3-Zone Dynamic Baseline Hysteresis
     private const val STATS_POLL_INTERVAL_MS = 1500L
-    private const val GEAR_UP_STABLE_TICKS_REQUIRED = 4 // ~6 seconds of stability before stepping up
-    private const val MODERATE_DOWN_TICKS_REQUIRED = 2
+    private const val GEAR_UP_STABLE_TICKS_REQUIRED = 5 // ~7.5 seconds of clean stability before stepping up
+    private const val MODERATE_DOWN_TICKS_REQUIRED = 2 // ~3 seconds before dropping 1 step
     private const val RECOVERY_DEBOUNCE_MS = 1800L
     private const val RECONNECT_RETRY_INTERVAL_MS = 2800L
     private const val MAX_RECONNECT_RETRIES = 12
+
+    private const val INITIAL_BASELINE_RTT_CAP_MS = 250.0
+    private const val UPGRADE_EXTRA_RTT_LIMIT_MS = 25.0
+    private const val MILD_DROP_EXTRA_RTT_MS = 45.0
+    private const val MODERATE_DROP_EXTRA_RTT_MS = 100.0
+    private const val SEVERE_DROP_EXTRA_RTT_MS = 170.0
+    private const val FAILED_UPGRADE_WINDOW_MS = 15_000L
+    private const val STABLE_COOLDOWN_RESET_MS = 35_000L
+    private val GEAR_UP_COOLDOWN_STEPS_MS = longArrayOf(15_000L, 30_000L, 60_000L)
 
     private enum class VideoGear(
         val level: Int,
         val maxBitrateBps: Int,
         val maxFps: Int,
         val scaleDownBy: Double,
+        val minUpgradeBudgetBps: Int,
         val degradation: RtpParameters.DegradationPreference
     ) {
-        SURVIVAL(1, 85_000, 24, 3.75, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
-        LOW(2, 170_000, 24, 2.0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
-        BALANCED(3, 360_000, 24, 1.5, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
-        CRISP(4, 750_000, 24, 1.0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE);
+        SURVIVAL(1, 100_000, 24, 3.75, 0, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        LOW(2, 220_000, 24, 2.0, 190_000, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        BALANCED(3, 480_000, 24, 1.5, 360_000, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE),
+        CRISP(4, 1_100_000, 24, 1.0, 650_000, RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE);
 
         companion object {
             fun fromLevel(level: Int): VideoGear {
@@ -131,12 +142,19 @@ object WebRtcEngine {
 
     private var currentVideoGear: VideoGear = VideoGear.CRISP
     private var currentVideoMaxBitrateBps: Int = VideoGear.CRISP.maxBitrateBps
+    private var baselineRttMs: Double = 0.0
     private var stableUpTicks: Int = 0
     private var badDownTicks: Int = 0
     private var prevRemotePacketsLost: Long = -1L
     private var prevOutboundPacketsSent: Long = -1L
     private var prevInboundFramesDecoded: Long = -1L
     private var inboundFrozenTicks: Int = 0
+
+    // Anti-oscillation cooldown state
+    private var lastGearUpTimestampMs: Long = 0L
+    private var gearUpCooldownUntilMs: Long = 0L
+    private var failedGearUpCount: Int = 0
+    private var lastAppliedGearStartMs: Long = 0L
 
     // Reactive Compose Video Tracks for Live Renderers
     var localVideoTrackState by mutableStateOf<VideoTrack?>(null)
@@ -351,7 +369,7 @@ object WebRtcEngine {
                                 encoding.bitratePriority = 4.0
                                 encoding.networkPriority = 3 // Priority.HIGH for VIP audio
                             }
-                            rtpSender.parameters = params
+                            rtpSender.setParameters(params)
                         } catch (_: Throwable) {}
                     }
                 }
@@ -375,8 +393,8 @@ object WebRtcEngine {
     fun upgradeToVideoCall(context: Context, sendRenegotiationOffer: Boolean) {
         val appContext = context.applicationContext
         currentCallType = "video"
-        resetAdaptiveBrainState()
         webrtcExecutor.execute {
+            resetAdaptiveBrainState()
             val factory = peerConnectionFactory ?: return@execute
             val pc = peerConnection ?: return@execute
             if (localVideoTrackState == null) {
@@ -409,12 +427,27 @@ object WebRtcEngine {
     private fun resetAdaptiveBrainState() {
         currentVideoGear = VideoGear.CRISP
         currentVideoMaxBitrateBps = VideoGear.CRISP.maxBitrateBps
+        baselineRttMs = 0.0
         stableUpTicks = 0
         badDownTicks = 0
         prevRemotePacketsLost = -1L
         prevOutboundPacketsSent = -1L
         prevInboundFramesDecoded = -1L
         inboundFrozenTicks = 0
+        lastGearUpTimestampMs = 0L
+        gearUpCooldownUntilMs = 0L
+        failedGearUpCount = 0
+        lastAppliedGearStartMs = System.currentTimeMillis()
+    }
+
+    private fun resetBaselineAndCooldown() {
+        baselineRttMs = 0.0
+        stableUpTicks = 0
+        badDownTicks = 0
+        lastGearUpTimestampMs = 0L
+        gearUpCooldownUntilMs = 0L
+        failedGearUpCount = 0
+        lastAppliedGearStartMs = System.currentTimeMillis()
     }
 
     private fun normalizeResolutionP(width: Int, height: Int): Int {
@@ -469,6 +502,7 @@ object WebRtcEngine {
             localVideoSender = sender
             currentVideoGear = VideoGear.CRISP
             currentVideoMaxBitrateBps = VideoGear.CRISP.maxBitrateBps
+            lastAppliedGearStartMs = System.currentTimeMillis()
 
             mainHandler.post {
                 isFrontCameraState = isFront
@@ -482,8 +516,8 @@ object WebRtcEngine {
         rtpSender: RtpSender,
         gear: VideoGear,
         targetMaxBitrateBps: Int
-    ) {
-        try {
+    ): Boolean {
+        return try {
             val clampedMaxBps = targetMaxBitrateBps.coerceIn(VIDEO_MIN_BITRATE_BPS, gear.maxBitrateBps)
             val params = rtpSender.parameters
             params.degradationPreference = gear.degradation
@@ -495,10 +529,15 @@ object WebRtcEngine {
                 encoding.bitratePriority = 1.0
                 encoding.networkPriority = 1 // Priority.LOW so VIP audio always wins on congested towers
             }
-            rtpSender.parameters = params
-            currentVideoGear = gear
-            currentVideoMaxBitrateBps = clampedMaxBps
-        } catch (_: Throwable) {}
+            val applied = rtpSender.setParameters(params)
+            if (applied) {
+                currentVideoGear = gear
+                currentVideoMaxBitrateBps = clampedMaxBps
+            }
+            applied
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun adaptVideoGearForMetrics(
@@ -509,67 +548,130 @@ object WebRtcEngine {
         val sender = localVideoSender ?: return
         if (currentCallType != "video") return
 
-        // 1. Evaluate desired gear from RTT + Packet Loss %
-        var desiredGear = when {
-            rttMs > 330 || packetLossPercent > 6.0 -> VideoGear.SURVIVAL
-            rttMs > 230 || packetLossPercent > 3.0 -> VideoGear.LOW
-            rttMs > 150 || packetLossPercent > 1.0 -> VideoGear.BALANCED
-            else -> VideoGear.CRISP
+        val nowMs = System.currentTimeMillis()
+
+        // 1. Track dynamic baseline RTT for the active network
+        if (baselineRttMs <= 0.0) {
+            baselineRttMs = rttMs.toDouble().coerceAtMost(INITIAL_BASELINE_RTT_CAP_MS)
+        } else if (rttMs < baselineRttMs) {
+            baselineRttMs = rttMs.toDouble()
+        } else if (packetLossPercent < 0.5 && (rttMs - baselineRttMs) < MILD_DROP_EXTRA_RTT_MS) {
+            baselineRttMs = (baselineRttMs + 0.15).coerceAtMost(rttMs.toDouble())
         }
 
-        // 2. Respect live pipe capacity (keep video inside ~78% of available outgoing headroom)
-        val pipeVideoBudgetBps = if (availableOutgoingBitrateBps > 0) {
+        val extraDelayMs = (rttMs - baselineRttMs).coerceAtLeast(0.0)
+        val hasPipeEstimate = availableOutgoingBitrateBps > 0
+        val pipeVideoBudgetBps = if (hasPipeEstimate) {
             ((availableOutgoingBitrateBps - AUDIO_RESERVE_BPS) * 0.78)
                 .roundToInt()
                 .coerceAtLeast(VIDEO_MIN_BITRATE_BPS)
         } else {
-            desiredGear.maxBitrateBps
+            currentVideoGear.maxBitrateBps
         }
 
-        if (availableOutgoingBitrateBps > 0) {
-            val pipeGear = when {
-                pipeVideoBudgetBps < 130_000 -> VideoGear.SURVIVAL
-                pipeVideoBudgetBps < 260_000 -> VideoGear.LOW
-                pipeVideoBudgetBps < 520_000 -> VideoGear.BALANCED
+        // 2. Evaluate DROP zone target from extra delay, packet loss %, severe RTT ceiling, and pipe headroom
+        var dropGear = when {
+            extraDelayMs > SEVERE_DROP_EXTRA_RTT_MS || packetLossPercent > 6.0 || rttMs > 450 -> VideoGear.SURVIVAL
+            extraDelayMs > MODERATE_DROP_EXTRA_RTT_MS || packetLossPercent > 3.0 || rttMs > 320 -> VideoGear.LOW
+            extraDelayMs > MILD_DROP_EXTRA_RTT_MS || packetLossPercent > 1.0 -> VideoGear.BALANCED
+            else -> VideoGear.CRISP
+        }
+
+        if (hasPipeEstimate) {
+            val pipeDropGear = when {
+                pipeVideoBudgetBps < 140_000 -> VideoGear.SURVIVAL
+                pipeVideoBudgetBps < 280_000 -> VideoGear.LOW
+                pipeVideoBudgetBps < 540_000 -> VideoGear.BALANCED
                 else -> VideoGear.CRISP
             }
-            if (pipeGear.level < desiredGear.level) {
-                desiredGear = pipeGear
+            if (pipeDropGear.level < dropGear.level) {
+                dropGear = pipeDropGear
             }
         }
 
-        // 3. Asymmetric Anti-Flapping Hysteresis: fast drop on congestion, calm 1-step rise on recovery
-        var nextGear = currentVideoGear
-        if (desiredGear.level < currentVideoGear.level) {
+        // Reset backoff cooldown after sustained stability
+        if (failedGearUpCount > 0 &&
+            lastAppliedGearStartMs > 0L &&
+            (nowMs - lastAppliedGearStartMs) >= STABLE_COOLDOWN_RESET_MS &&
+            dropGear.level >= currentVideoGear.level
+        ) {
+            failedGearUpCount = 0
+            gearUpCooldownUntilMs = 0L
+        }
+
+        // 3. 3-Zone Decision: Drop fast | Hold steady | Upgrade calmly with cooldown & headroom
+        val previousGear = currentVideoGear
+        var nextGear = previousGear
+        var shouldTriggerCooldownOnDrop = false
+
+        if (dropGear.level < previousGear.level) {
             stableUpTicks = 0
             badDownTicks++
-            val isSevereDrop = rttMs > 330 ||
+            val isSevereDrop = extraDelayMs > SEVERE_DROP_EXTRA_RTT_MS ||
                 packetLossPercent > 6.0 ||
-                (currentVideoGear.level - desiredGear.level) >= 2
+                rttMs > 450 ||
+                (previousGear.level - dropGear.level) >= 2
             if (isSevereDrop || badDownTicks >= MODERATE_DOWN_TICKS_REQUIRED) {
-                nextGear = desiredGear
+                nextGear = dropGear
                 badDownTicks = 0
-            }
-        } else if (desiredGear.level > currentVideoGear.level) {
-            badDownTicks = 0
-            stableUpTicks++
-            if (stableUpTicks >= GEAR_UP_STABLE_TICKS_REQUIRED) {
-                nextGear = VideoGear.fromLevel(currentVideoGear.level + 1)
-                stableUpTicks = 0
+                shouldTriggerCooldownOnDrop = lastGearUpTimestampMs > 0L &&
+                    (nowMs - lastGearUpTimestampMs) <= FAILED_UPGRADE_WINDOW_MS
             }
         } else {
             badDownTicks = 0
-            stableUpTicks = 0
+            if (previousGear.level < VideoGear.CRISP.level) {
+                val candidateGear = VideoGear.fromLevel(previousGear.level + 1)
+                val cooldownElapsed = nowMs >= gearUpCooldownUntilMs
+                val nearBaseline = extraDelayMs <= UPGRADE_EXTRA_RTT_LIMIT_MS
+                val cleanLoss = packetLossPercent <= 0.3
+                val enoughHeadroom = hasPipeEstimate && pipeVideoBudgetBps >= candidateGear.minUpgradeBudgetBps
+
+                if (cooldownElapsed && nearBaseline && cleanLoss && enoughHeadroom) {
+                    stableUpTicks++
+                    if (stableUpTicks >= GEAR_UP_STABLE_TICKS_REQUIRED) {
+                        nextGear = candidateGear
+                        stableUpTicks = 0
+                    }
+                } else {
+                    // Hold zone
+                    stableUpTicks = 0
+                }
+            } else {
+                stableUpTicks = 0
+            }
         }
 
-        val targetMaxBps = minOf(nextGear.maxBitrateBps, pipeVideoBudgetBps)
-            .coerceAtLeast(VIDEO_MIN_BITRATE_BPS)
+        val targetMaxBps = if (hasPipeEstimate) {
+            minOf(nextGear.maxBitrateBps, pipeVideoBudgetBps).coerceAtLeast(VIDEO_MIN_BITRATE_BPS)
+        } else {
+            nextGear.maxBitrateBps
+        }
 
-        val gearChanged = nextGear != currentVideoGear
-        val bitrateShiftedSignificantly = abs(targetMaxBps - currentVideoMaxBitrateBps) >= 35_000
+        val gearChanged = nextGear != previousGear
+        val bitrateShiftedSignificantly = abs(targetMaxBps - currentVideoMaxBitrateBps) >= 50_000
 
         if (gearChanged || bitrateShiftedSignificantly) {
-            applyVideoSenderGear(sender, nextGear, targetMaxBps)
+            val applied = applyVideoSenderGear(sender, nextGear, targetMaxBps)
+            if (applied) {
+                if (gearChanged) {
+                    lastAppliedGearStartMs = nowMs
+                    if (nextGear.level > previousGear.level) {
+                        lastGearUpTimestampMs = nowMs
+                    } else if (shouldTriggerCooldownOnDrop) {
+                        val cooldownIdx = failedGearUpCount.coerceIn(0, GEAR_UP_COOLDOWN_STEPS_MS.lastIndex)
+                        gearUpCooldownUntilMs = nowMs + GEAR_UP_COOLDOWN_STEPS_MS[cooldownIdx]
+                        failedGearUpCount = (failedGearUpCount + 1).coerceAtMost(GEAR_UP_COOLDOWN_STEPS_MS.size)
+                        lastGearUpTimestampMs = 0L
+                    }
+                }
+            } else if (gearChanged) {
+                // Retry smoothly on next stats tick without recording a false gear state
+                if (nextGear.level < previousGear.level) {
+                    badDownTicks = MODERATE_DOWN_TICKS_REQUIRED
+                } else if (nextGear.level > previousGear.level) {
+                    stableUpTicks = GEAR_UP_STABLE_TICKS_REQUIRED
+                }
+            }
         }
     }
 
@@ -776,7 +878,7 @@ object WebRtcEngine {
         // Video SDP tuning: Lock H.264 #1, completely drop VP9 (+ its RTX), keep VP8 strictly as last emergency fallback
         prioritizeH264AndRemoveVp9(lines)
 
-        // Cap incoming video bandwidth at 750 kbps to eliminate downlink queue bloat on mobile networks
+        // Cap incoming video bandwidth at 1100 kbps to match CRISP 540p gear cleanly
         val updatedVideoIdx = lines.indexOfFirst { it.startsWith("m=video ") }
         if (updatedVideoIdx != -1) {
             var existingBandwidthIdx = -1
@@ -951,7 +1053,7 @@ object WebRtcEngine {
                     for (encoding in params.encodings) {
                         encoding.active = !isMuted
                     }
-                    sender.parameters = params
+                    sender.setParameters(params)
                 }
             } catch (_: Throwable) {}
         }
@@ -1072,6 +1174,9 @@ object WebRtcEngine {
 
         webrtcExecutor.execute {
             if (peerConnection == null) return@execute
+            if (reason == "network_switch") {
+                resetBaselineAndCooldown()
+            }
             ensureUdpTurnServersCachedSync()
             mainHandler.post {
                 onNetworkRecoveryNeeded?.invoke(isCallerRole, reason)
