@@ -48,7 +48,7 @@ import java.util.Locale
 /**
  * Pure Coordinator: Connects UI, AudioMan, WebRtcEngine, FirestoreCallService, FCM Wake-Up,
  * WhatsApp-style Calling -> Ringing -> Connecting / On another call / Declined handshakes,
- * Native Missed Call notifications, Two-Way Voice <-> Video Switch, live mute sync,
+ * Native Missed Call notifications, Two-Way Voice <-> Video Switch, live mute/camera sync,
  * and Wi-Fi <-> Mobile Data handover.
  */
 object CallManager {
@@ -73,6 +73,7 @@ object CallManager {
     var incomingQualityP by mutableIntStateOf(0)
     var isMuted by mutableStateOf(false)
     var isPartnerMuted by mutableStateOf(false)
+    var isPartnerCameraOn by mutableStateOf(true)
 
     private var activeCallerCode: Int = 1
     private var isLocalCaller: Boolean = false
@@ -190,8 +191,8 @@ object CallManager {
         }
 
         WebRtcEngine.onVideoQualityUpdated = { outP, inP ->
-            outgoingQualityP = outP
-            incomingQualityP = inP
+            outgoingQualityP = if (WebRtcEngine.isCameraEnabledState) outP else 0
+            incomingQualityP = if (isPartnerCameraOn) inP else 0
         }
 
         WebRtcEngine.onConnectionFailed = {
@@ -215,6 +216,19 @@ object CallManager {
             myUserId = myId,
             onPartnerMuteChanged = { muted ->
                 isPartnerMuted = if (isCallActive && !isTerminalNoticeActive) muted else false
+            }
+        )
+    }
+
+    private fun startCamStateObserver(context: Context) {
+        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        FirestoreCallService.startCamStateListener(
+            myUserId = myId,
+            onPartnerCamChanged = { cameraOn ->
+                isPartnerCameraOn = if (isCallActive && !isTerminalNoticeActive) cameraOn else true
+                if (!cameraOn) {
+                    incomingQualityP = 0
+                }
             }
         )
     }
@@ -305,6 +319,7 @@ object CallManager {
         isConnecting = false
         isPeerConnected = false
         isPartnerMuted = false
+        isPartnerCameraOn = true
         connectionStage = statusLabel
 
         WebRtcEngine.endSession()
@@ -312,6 +327,7 @@ object CallManager {
         FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.stopReconnectListener()
         FirestoreCallService.stopMuteStateListener()
+        FirestoreCallService.stopCamStateListener()
         CallSounds.playBusyTone(durationMs = (delayMs - 300L).toInt().coerceAtLeast(1000))
         try {
             CallService.update(ctx)
@@ -410,9 +426,12 @@ object CallManager {
 
     private fun applyVideoModeLocally(context: Context, sendRenegotiationOffer: Boolean) {
         val ctx = context.applicationContext
+        val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
         currentCallType = "video"
         isVideoMode = true
+        isPartnerCameraOn = true
         AudioMan.setSpeakerMode(ctx, true)
+        FirestoreCallService.updateCamState(myId, true)
         WebRtcEngine.upgradeToVideoCall(ctx, sendRenegotiationOffer = sendRenegotiationOffer)
         try {
             CallService.update(ctx)
@@ -421,11 +440,14 @@ object CallManager {
 
     private fun applyAudioModeLocally(context: Context, sendRenegotiationOffer: Boolean) {
         val ctx = context.applicationContext
+        val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
         currentCallType = "audio"
         isVideoMode = false
+        isPartnerCameraOn = true
         outgoingQualityP = 0
         incomingQualityP = 0
         AudioMan.setSpeakerMode(ctx, false)
+        FirestoreCallService.updateCamState(myId, true)
         WebRtcEngine.downgradeToVoiceCall(sendRenegotiationOffer = sendRenegotiationOffer)
         try {
             CallService.update(ctx)
@@ -473,6 +495,24 @@ object CallManager {
             try {
                 CallService.update(it)
             } catch (_: Exception) {}
+        }
+    }
+
+    fun toggleCamera(context: Context? = null) {
+        setCameraEnabled(!WebRtcEngine.isCameraEnabledState, context)
+    }
+
+    fun setCameraEnabled(enabled: Boolean, context: Context? = null) {
+        WebRtcEngine.setCameraEnabled(enabled)
+        if (!enabled) {
+            outgoingQualityP = 0
+        }
+        val ctx = context ?: appContext
+        ctx?.let {
+            if (isCallActive && !isTerminalNoticeActive) {
+                val myId = CacheManager.getAppUserId(it).lowercase(Locale.ROOT)
+                FirestoreCallService.updateCamState(myId, enabled)
+            }
         }
     }
 
@@ -719,6 +759,7 @@ object CallManager {
         modeSwitchFeedbackMessage = null
         isMuted = false
         isPartnerMuted = false
+        isPartnerCameraOn = true
         latencyMs = 120
         outgoingQualityP = 0
         incomingQualityP = 0
@@ -741,6 +782,7 @@ object CallManager {
         startModeSwitchObserver(ctx)
         startReconnectObserver(ctx)
         startMuteStateObserver(ctx)
+        startCamStateObserver(ctx)
 
         WebRtcEngine.startSession(
             context = ctx,
@@ -763,6 +805,9 @@ object CallManager {
                 isCallSignalSent = true
                 if (isCallActive && !isTerminalNoticeActive) {
                     FirestoreCallService.updateMuteState(myId, isMuted)
+                    if (isVideoMode) {
+                        FirestoreCallService.updateCamState(myId, WebRtcEngine.isCameraEnabledState)
+                    }
                 }
                 tryDispatchPreOffer()
             },
@@ -773,8 +818,10 @@ object CallManager {
                 WebRtcEngine.endSession()
                 FirestoreCallService.stopReconnectListener()
                 FirestoreCallService.stopMuteStateListener()
+                FirestoreCallService.stopCamStateListener()
                 isCallActive = false
                 isPartnerMuted = false
+                isPartnerCameraOn = true
                 outgoingQualityP = 0
                 incomingQualityP = 0
             }
@@ -801,6 +848,7 @@ object CallManager {
         connectionStage = "Connecting..."
         isMuted = false
         isPartnerMuted = false
+        isPartnerCameraOn = true
         latencyMs = 120
         outgoingQualityP = 0
         incomingQualityP = 0
@@ -808,9 +856,13 @@ object CallManager {
         val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
         FirestoreCallService.updateCallStatus("accepted")
         FirestoreCallService.updateMuteState(myId, false)
+        if (isVideoMode) {
+            FirestoreCallService.updateCamState(myId, true)
+        }
         startModeSwitchObserver(ctx)
         startReconnectObserver(ctx)
         startMuteStateObserver(ctx)
+        startCamStateObserver(ctx)
 
         AudioMan.start(ctx, defaultToSpeaker = (currentCallType == "video"))
         WebRtcEngine.startSession(
@@ -847,6 +899,7 @@ object CallManager {
         isVideoMode = false
         isCallMinimized = false
         isPartnerMuted = false
+        isPartnerCameraOn = true
 
         val cutTimestamp = System.currentTimeMillis()
         FirestoreCallService.logCall(cutTimestamp, activeCallerCode, 0)
@@ -854,6 +907,7 @@ object CallManager {
         FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.stopReconnectListener()
         FirestoreCallService.stopMuteStateListener()
+        FirestoreCallService.stopCamStateListener()
         FirestoreCallService.updateCallStatus("declined")
 
         AudioMan.stop(ctx)
@@ -888,6 +942,7 @@ object CallManager {
         FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.stopReconnectListener()
         FirestoreCallService.stopMuteStateListener()
+        FirestoreCallService.stopCamStateListener()
 
         isCallActive = false
         isConnecting = false
@@ -898,6 +953,7 @@ object CallManager {
         isWaitingForModeSwitch = false
         modeSwitchFeedbackMessage = null
         isPartnerMuted = false
+        isPartnerCameraOn = true
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
@@ -918,6 +974,7 @@ object CallManager {
         FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.stopReconnectListener()
         FirestoreCallService.stopMuteStateListener()
+        FirestoreCallService.stopCamStateListener()
         FirestoreCallService.updateCallStatus("ended")
 
         isCallActive = false
@@ -931,6 +988,7 @@ object CallManager {
         modeSwitchFeedbackMessage = null
         isMuted = false
         isPartnerMuted = false
+        isPartnerCameraOn = true
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
@@ -951,6 +1009,7 @@ object CallManager {
         FirestoreCallService.stopModeSwitchListener()
         FirestoreCallService.stopReconnectListener()
         FirestoreCallService.stopMuteStateListener()
+        FirestoreCallService.stopCamStateListener()
 
         isCallActive = false
         isConnecting = false
@@ -961,6 +1020,7 @@ object CallManager {
         isWaitingForModeSwitch = false
         modeSwitchFeedbackMessage = null
         isPartnerMuted = false
+        isPartnerCameraOn = true
         connectionStage = ""
         connectedAtTimestamp = 0L
         latencyMs = 0
