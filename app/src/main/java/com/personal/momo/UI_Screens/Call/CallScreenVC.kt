@@ -68,7 +68,7 @@ import kotlin.math.roundToInt
 
 /**
  * Dedicated Video Call UI Stage:
- * - Full-screen remote video with clean gradient readability scrims
+ * - Full-screen remote video with clean gradient readability scrims (or minimalist camera-off icon)
  * - Calling / Ringing / Connecting avatar stage until remote video frames arrive
  * - Direct frameless sharp rectangular self-view camera preview that smoothly shifts
  *   only when overlapping measured top/bottom controls and returns to the exact
@@ -80,6 +80,7 @@ internal fun VideoCallStage(
     localVideoTrack: VideoTrack?,
     isFrontCamera: Boolean,
     isCameraEnabled: Boolean,
+    isPartnerCameraOn: Boolean = true,
     areVideoControlsVisible: Boolean,
     avatarUrl: String?,
     partnerDisplayName: String,
@@ -92,14 +93,30 @@ internal fun VideoCallStage(
     val density = LocalDensity.current
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Full-Screen Remote Video (or Calling / Ringing / Connecting Avatar Stage)
+        // 1. Full-Screen Remote Video (or minimalist camera-off stage / Avatar stage)
         if (remoteVideoTrack != null) {
-            WebRtcVideoRenderer(
-                videoTrack = remoteVideoTrack,
-                mirror = false,
-                isOverlay = false,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (isPartnerCameraOn) {
+                WebRtcVideoRenderer(
+                    videoTrack = remoteVideoTrack,
+                    mirror = false,
+                    isOverlay = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF1E1F22)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VideocamOff,
+                        contentDescription = "Partner Camera Off",
+                        tint = Color(0xFFB0B3B8),
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
+            }
 
             if (areVideoControlsVisible) {
                 Box(
@@ -285,20 +302,12 @@ internal fun VideoCallStage(
                             .background(Color(0xFF1E1F22)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.VideocamOff,
-                                contentDescription = "Camera Off",
-                                tint = Color(0xFFB0B3B8),
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Camera Off",
-                                fontSize = 11.sp,
-                                color = Color(0xFFB0B3B8)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.VideocamOff,
+                            contentDescription = "Camera Off",
+                            tint = Color(0xFFB0B3B8),
+                            modifier = Modifier.size(26.dp)
+                        )
                     }
                 }
             }
@@ -308,7 +317,7 @@ internal fun VideoCallStage(
 
 /**
  * Single Native Android System Picture-in-Picture View:
- * - Full-bleed partner video with no bottom black strip
+ * - Full-bleed partner video with no bottom black strip (or minimalist camera-off icon)
  * - Clean live call timer / stage pill at top-left
  * - Plain white quality label at top-right (540p • 180p, no capsule)
  * - Plain white partner mic-off icon at bottom-left when partner is muted (no capsule)
@@ -348,8 +357,9 @@ internal fun SystemPipVideoView(
     }
 
     val isPartnerMuted = CallManager.isPartnerMuted
-    val outQualityP = CallManager.outgoingQualityP
-    val inQualityP = CallManager.incomingQualityP
+    val isPartnerCameraOn = CallManager.isPartnerCameraOn
+    val outQualityP = if (isCameraEnabled) CallManager.outgoingQualityP else 0
+    val inQualityP = if (isPartnerCameraOn) CallManager.incomingQualityP else 0
     val showPipQuality = isVideoMode && CallManager.isPeerConnected &&
         (outQualityP > 0 || inQualityP > 0 || remoteVideoTrack != null || localVideoTrack != null)
     val pipOutLabel = if (outQualityP > 0) "${outQualityP}p" else "--"
@@ -364,14 +374,30 @@ internal fun SystemPipVideoView(
         val selfPipWidth = (maxWidth * 0.29f).coerceIn(34.dp, 76.dp)
         val selfPipHeight = (maxHeight * 0.29f).coerceIn(48.dp, 108.dp)
 
-        // 1. Partner Video or Avatar
+        // 1. Partner Video, minimalist camera-off stage, or Avatar
         if (isVideoMode && remoteVideoTrack != null) {
-            WebRtcVideoRenderer(
-                videoTrack = remoteVideoTrack,
-                mirror = false,
-                isOverlay = false,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (isPartnerCameraOn) {
+                WebRtcVideoRenderer(
+                    videoTrack = remoteVideoTrack,
+                    mirror = false,
+                    isOverlay = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF1E1F22)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VideocamOff,
+                        contentDescription = "Partner Camera Off",
+                        tint = Color(0xFFB0B3B8),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
         } else {
             Column(
                 modifier = Modifier.align(Alignment.Center),
