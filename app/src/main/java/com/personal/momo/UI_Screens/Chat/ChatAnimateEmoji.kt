@@ -11,7 +11,7 @@ import android.util.LruCache
 import android.view.View
 import android.widget.ImageView
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -401,13 +401,13 @@ internal fun SingleAnimatedEmojiView(
     }
 
     Box(
-        modifier = modifier.size(boxSizeDp),
+        modifier = modifier.defaultMinSize(minWidth = boxSizeDp, minHeight = boxSizeDp),
         contentAlignment = Alignment.Center
     ) {
         val activeDrawable = animatedDrawable
         if (canAnimate && activeDrawable != null) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.size(boxSizeDp),
                 factory = { ctx ->
                     ImageView(ctx).apply {
                         scaleType = ImageView.ScaleType.FIT_CENTER
@@ -443,6 +443,8 @@ internal fun SingleAnimatedEmojiView(
                 text = emoji,
                 fontSize = fallbackFontSize,
                 lineHeight = fallbackLineHeight,
+                maxLines = 1,
+                softWrap = false,
                 style = TextStyle(
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 )
