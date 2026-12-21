@@ -204,6 +204,52 @@ fun ChatScreen(
     var isLoadingOlderPage by remember { mutableStateOf(false) }
     var previousNewestMessageId by remember { mutableStateOf(combinedMessages.lastOrNull()?.id) }
 
+    // Active lifecycle & scroll-settle tracking for zero-background-load single animated emojis
+    var isChatResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var isScrollSettled by remember { mutableStateOf(true) }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling) {
+                    isScrollSettled = false
+                } else {
+                    delay(120L)
+                    isScrollSettled = true
+                }
+            }
+    }
+
+    val activeAnimatedEmojiIds by remember(reversedDisplayItems, messageMap, allActiveStatusIds, isChatResumed) {
+        derivedStateOf {
+            if (!isChatResumed) return@derivedStateOf emptySet<String>()
+            val visibleItems = listState.layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty()) return@derivedStateOf emptySet<String>()
+
+            val activeIds = LinkedHashSet<String>(AnimatedEmojiCache.MAX_CONCURRENT_ANIMATIONS)
+            val sortedVisible = visibleItems.sortedBy { it.index }
+            for (itemInfo in sortedVisible) {
+                val msgIdx = itemInfo.index - 1
+                if (msgIdx < 0) continue
+                val displayItem = reversedDisplayItems.getOrNull(msgIdx) ?: continue
+                val msg = displayItem.message
+                if (msg.mediaType != 0 || ChatIsolate.isViewOnceMessage(msg)) continue
+                val hasReplyToMsg = msg.replyToId != null && messageMap.containsKey(msg.replyToId)
+                val hasActiveStatusReply = msg.replyToId != null && msg.replyToId in allActiveStatusIds
+                if (hasReplyToMsg || hasActiveStatusReply) continue
+                if (getPureEmojiCount(msg.text) == 1) {
+                    activeIds.add(msg.id)
+                    if (activeIds.size >= AnimatedEmojiCache.MAX_CONCURRENT_ANIMATIONS) {
+                        break
+                    }
+                }
+            }
+            activeIds
+        }
+    }
+
     // Silent upward pre-fetch: loads next 100 older messages 25 items before reaching the top edge
     val shouldPreFetchOlder by remember(reversedDisplayItems.size, hasMoreOlderMessages) {
         derivedStateOf {
@@ -486,7 +532,7 @@ fun ChatScreen(
         }
     }
 
-    // Release expanded RAM pages & transient thumbnail bitmaps when leaving ChatScreen
+    // Release expanded RAM pages & transient thumbnail/emoji caches when leaving ChatScreen
     DisposableEffect(Unit) {
         onDispose {
             MediaRenderCache.trimMemory()
@@ -581,6 +627,7 @@ fun ChatScreen(
 
     DisposableEffect(lifecycleOwner) {
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            isChatResumed = true
             ChatEngine.setChatScreenActive(context, true)
             ChatIsolate.onChatScreenEntered(context)
         }
@@ -588,12 +635,14 @@ fun ChatScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    isChatResumed = true
                     ChatEngine.setChatScreenActive(context, true)
                     ChatIsolate.onChatScreenEntered(context)
                 }
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP,
                 Lifecycle.Event.ON_DESTROY -> {
+                    isChatResumed = false
                     ChatEngine.setTyping(context, false)
                     ChatEngine.setChatScreenActive(context, false)
                     if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_DESTROY) {
@@ -607,6 +656,7 @@ fun ChatScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
+            isChatResumed = false
             lifecycleOwner.lifecycle.removeObserver(observer)
             ChatEngine.setTyping(context, false)
             ChatEngine.setChatScreenActive(context, false)
@@ -1096,6 +1146,8 @@ fun ChatScreen(
                                 isLastInGroup = displayItem.isLastInGroup,
                                 isLastInSenderGroup = displayItem.isLastInSenderGroup,
                                 isBottomMostMessage = (index == 0 && !partnerPresence.isTyping),
+                                shouldAnimateEmoji = (message.id in activeAnimatedEmojiIds),
+                                isScrollSettled = isScrollSettled,
                                 myCode = myCode,
                                 partnerDisplayName = partnerDisplayName,
                                 onToggleSelect = { id ->
