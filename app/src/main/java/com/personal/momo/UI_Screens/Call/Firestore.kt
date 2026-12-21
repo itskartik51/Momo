@@ -24,7 +24,7 @@ data class CallLogItem(
  * Hybrid Signaling & Logging Architecture:
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
  *   (calling -> ringing -> accepted -> connected / declined / busy / ended), bidirectional
- *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, live mute state sync,
+ *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, live mute/camera state sync,
  *   and network handover reconnect signals.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
@@ -43,6 +43,7 @@ object FirestoreCallService {
     private var modeSwitchListener: ValueEventListener? = null
     private var reconnectListener: ValueEventListener? = null
     private var muteStateListener: ValueEventListener? = null
+    private var camStateListener: ValueEventListener? = null
 
     private var lastSentOfferSdp: String = ""
     private var lastSentAnswerSdp: String = ""
@@ -125,6 +126,44 @@ object FirestoreCallService {
     fun stopMuteStateListener() {
         muteStateListener?.let { signalRef.child("muteState").removeEventListener(it) }
         muteStateListener = null
+    }
+
+    fun updateCamState(userId: String, isCameraOn: Boolean) {
+        val normalizedId = userId.trim().lowercase(Locale.ROOT)
+        if (normalizedId.isBlank()) return
+        signalRef.child("camState").child(normalizedId).setValue(isCameraOn)
+    }
+
+    fun startCamStateListener(
+        myUserId: String,
+        onPartnerCamChanged: (isCameraOn: Boolean) -> Unit
+    ) {
+        stopCamStateListener()
+        val normalizedMyId = myUserId.trim().lowercase(Locale.ROOT)
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                var partnerCameraOn = true
+                for (child in snapshot.children) {
+                    val key = child.key ?: continue
+                    if (!key.equals(normalizedMyId, ignoreCase = true)) {
+                        partnerCameraOn = child.getValue(Boolean::class.java) ?: true
+                        break
+                    }
+                }
+                onPartnerCamChanged(partnerCameraOn)
+            }
+
+            override fun onCancelled(error: DatabaseError) {}
+        }
+
+        camStateListener = listener
+        signalRef.child("camState").addValueEventListener(listener)
+    }
+
+    fun stopCamStateListener() {
+        camStateListener?.let { signalRef.child("camState").removeEventListener(it) }
+        camStateListener = null
     }
 
     fun sendSdpOffer(sdp: String) {
@@ -356,6 +395,7 @@ object FirestoreCallService {
         signalRef.child("modeSwitch").removeValue()
         signalRef.child("reconnectRequest").removeValue()
         signalRef.child("muteState").removeValue()
+        signalRef.child("camState").removeValue()
     }
 
     fun startSignalingListener(
@@ -441,6 +481,7 @@ object FirestoreCallService {
         stopModeSwitchListener()
         stopReconnectListener()
         stopMuteStateListener()
+        stopCamStateListener()
         signalListener?.let {
             signalRef.removeEventListener(it)
             signalListener = null
