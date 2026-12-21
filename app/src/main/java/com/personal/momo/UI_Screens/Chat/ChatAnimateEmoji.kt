@@ -1,6 +1,7 @@
 package com.personal.momo.UI_Screens.Chat
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
@@ -10,6 +11,9 @@ import android.provider.Settings
 import android.util.LruCache
 import android.view.View
 import android.widget.ImageView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
@@ -23,6 +27,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
@@ -55,12 +62,14 @@ internal object AnimatedEmojiCache {
     private const val MAX_DISK_CACHE_BYTES = 18L * 1024L * 1024L
     private const val TRIM_TARGET_DISK_BYTES = 14L * 1024L * 1024L
     private const val MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024
-    private const val MAX_RAM_ENTRIES = 10
+    private const val MAX_RAM_BYTES_ENTRIES = 10
+    private const val MAX_RAM_FRAME_ENTRIES = 16
 
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadSemaphore = Semaphore(2)
     private val inFlightDownloads = ConcurrentHashMap<String, Deferred<ByteArray?>>()
-    private val ramBytesCache = LruCache<String, ByteArray>(MAX_RAM_ENTRIES)
+    private val ramBytesCache = LruCache<String, ByteArray>(MAX_RAM_BYTES_ENTRIES)
+    private val ramFirstFrameCache = LruCache<String, Bitmap>(MAX_RAM_FRAME_ENTRIES)
 
     private val missingCache = ConcurrentHashMap<String, Long>()
     @Volatile
@@ -76,6 +85,7 @@ internal object AnimatedEmojiCache {
 
     fun trimMemory() {
         ramBytesCache.evictAll()
+        ramFirstFrameCache.evictAll()
     }
 
     fun canPlayAnimatedEmoji(context: Context): Boolean {
@@ -120,7 +130,26 @@ internal object AnimatedEmojiCache {
         return parts.joinToString("_")
     }
 
-    suspend fun getOrFetchEmojiBytes(context: Context, rawEmoji: String): ByteArray? {
+    fun getCachedFirstFrame(rawEmoji: String): Bitmap? {
+        val key = toNotoCodepointKey(rawEmoji) ?: return null
+        return ramFirstFrameCache.get(key)
+    }
+
+    suspend fun getCachedEmojiBytesOnly(context: Context, rawEmoji: String): ByteArray? {
+        val key = toNotoCodepointKey(rawEmoji) ?: return null
+        ramBytesCache.get(key)?.let { return it }
+
+        val appContext = context.applicationContext
+        val diskBytes = withContext(Dispatchers.IO) {
+            readFromDiskCache(appContext, key)
+        }
+        if (diskBytes != null) {
+            ramBytesCache.put(key, diskBytes)
+        }
+        return diskBytes
+    }
+
+    suspend fun fetchAndCacheEmojiBytes(context: Context, rawEmoji: String): ByteArray? {
         val key = toNotoCodepointKey(rawEmoji) ?: return null
         ramBytesCache.get(key)?.let { return it }
 
@@ -156,6 +185,33 @@ internal object AnimatedEmojiCache {
             ramBytesCache.put(key, fetched)
         }
         return fetched
+    }
+
+    suspend fun getOrDecodeFirstFrame(
+        rawEmoji: String,
+        bytes: ByteArray,
+        targetSizePx: Int
+    ): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val key = toNotoCodepointKey(rawEmoji) ?: return null
+        ramFirstFrameCache.get(key)?.let { return it }
+
+        val decoded = withContext(Dispatchers.IO) {
+            try {
+                val safeSize = targetSizePx.coerceIn(96, 256)
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.setTargetSize(safeSize, safeSize)
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (decoded != null) {
+            ramFirstFrameCache.put(key, decoded)
+        }
+        return decoded
     }
 
     suspend fun decodeAnimatedDrawable(bytes: ByteArray, targetSizePx: Int): Drawable? {
@@ -367,16 +423,49 @@ internal fun SingleAnimatedEmojiView(
     val targetDecodePx = with(density) { boxSizeDp.roundToPx() }.coerceIn(96, 256)
     val canAnimate = remember(context) { AnimatedEmojiCache.canPlayAnimatedEmoji(context) }
 
-    var animatedDrawable by remember(emoji) { mutableStateOf<Drawable?>(null) }
-    var loadAttempted by remember(emoji) { mutableStateOf(false) }
+    val initialCachedFrame = remember(emoji) { AnimatedEmojiCache.getCachedFirstFrame(emoji) }
+    val hadInitialFrame = remember(emoji) { initialCachedFrame != null }
 
-    LaunchedEffect(emoji, isPlayAllowed, isScrollSettled, canAnimate) {
-        if (!canAnimate || animatedDrawable != null || loadAttempted) return@LaunchedEffect
+    var staticFrame by remember(emoji) { mutableStateOf(initialCachedFrame) }
+    var animatedDrawable by remember(emoji) { mutableStateOf<Drawable?>(null) }
+    var diskChecked by remember(emoji) { mutableStateOf(initialCachedFrame != null) }
+    var networkAttempted by remember(emoji) { mutableStateOf(false) }
+
+    val shouldPlayNow = canAnimate && isPlayAllowed && isScrollSettled
+
+    // 1. Saved emoji: load paused first frame from disk immediately (zero network load during scroll)
+    LaunchedEffect(emoji, canAnimate) {
+        if (!canAnimate) return@LaunchedEffect
+        if (staticFrame == null) {
+            val cachedBytes = AnimatedEmojiCache.getCachedEmojiBytesOnly(context, emoji)
+            if (cachedBytes != null) {
+                val frame = AnimatedEmojiCache.getOrDecodeFirstFrame(emoji, cachedBytes, targetDecodePx)
+                if (frame != null) {
+                    staticFrame = frame
+                }
+            }
+        }
+        diskChecked = true
+    }
+
+    // 2. Settled scroll only: decode playable animation (and fetch brand-new emoji from network)
+    LaunchedEffect(emoji, isPlayAllowed, isScrollSettled, canAnimate, diskChecked) {
+        if (!canAnimate || !diskChecked || animatedDrawable != null) return@LaunchedEffect
         if (!isPlayAllowed || !isScrollSettled) return@LaunchedEffect
 
-        val bytes = AnimatedEmojiCache.getOrFetchEmojiBytes(context, emoji)
-        loadAttempted = true
+        var bytes = AnimatedEmojiCache.getCachedEmojiBytesOnly(context, emoji)
+        if (bytes == null) {
+            if (networkAttempted) return@LaunchedEffect
+            networkAttempted = true
+            bytes = AnimatedEmojiCache.fetchAndCacheEmojiBytes(context, emoji)
+        }
         if (bytes != null) {
+            if (staticFrame == null) {
+                val frame = AnimatedEmojiCache.getOrDecodeFirstFrame(emoji, bytes, targetDecodePx)
+                if (frame != null) {
+                    staticFrame = frame
+                }
+            }
             val decoded = AnimatedEmojiCache.decodeAnimatedDrawable(bytes, targetDecodePx)
             if (decoded != null) {
                 animatedDrawable = decoded
@@ -384,9 +473,9 @@ internal fun SingleAnimatedEmojiView(
         }
     }
 
-    LaunchedEffect(animatedDrawable, isPlayAllowed) {
+    LaunchedEffect(animatedDrawable, shouldPlayNow) {
         val drawable = animatedDrawable ?: return@LaunchedEffect
-        if (isPlayAllowed) {
+        if (shouldPlayNow) {
             AnimatedEmojiCache.startIfAnimated(drawable)
         } else {
             AnimatedEmojiCache.stopIfAnimated(drawable)
@@ -400,11 +489,33 @@ internal fun SingleAnimatedEmojiView(
         }
     }
 
+    val activeDrawable = animatedDrawable
+    val activeFrame = staticFrame
+    val notoReady = canAnimate && (activeDrawable != null || activeFrame != null)
+    val notoAlpha by animateFloatAsState(
+        targetValue = if (notoReady) 1f else 0f,
+        animationSpec = tween(durationMillis = if (hadInitialFrame) 0 else 220),
+        label = "NotoEmojiFade"
+    )
+
     Box(
         modifier = modifier.defaultMinSize(minWidth = boxSizeDp, minHeight = boxSizeDp),
         contentAlignment = Alignment.Center
     ) {
-        val activeDrawable = animatedDrawable
+        if (!notoReady || notoAlpha < 0.99f) {
+            Text(
+                text = emoji,
+                fontSize = fallbackFontSize,
+                lineHeight = fallbackLineHeight,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.graphicsLayer { alpha = 1f - notoAlpha },
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                )
+            )
+        }
+
         if (canAnimate && activeDrawable != null) {
             AndroidView(
                 modifier = Modifier.size(boxSizeDp),
@@ -414,6 +525,7 @@ internal fun SingleAnimatedEmojiView(
                         isClickable = false
                         isFocusable = false
                         isLongClickable = false
+                        alpha = notoAlpha
                         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                             override fun onViewAttachedToWindow(v: View) {}
                             override fun onViewDetachedFromWindow(v: View) {
@@ -427,7 +539,8 @@ internal fun SingleAnimatedEmojiView(
                         AnimatedEmojiCache.stopIfAnimated(imageView.drawable)
                         imageView.setImageDrawable(activeDrawable)
                     }
-                    if (isPlayAllowed) {
+                    imageView.alpha = notoAlpha
+                    if (shouldPlayNow) {
                         AnimatedEmojiCache.startIfAnimated(activeDrawable)
                     } else {
                         AnimatedEmojiCache.stopIfAnimated(activeDrawable)
@@ -438,16 +551,14 @@ internal fun SingleAnimatedEmojiView(
                     imageView.setImageDrawable(null)
                 }
             )
-        } else {
-            Text(
-                text = emoji,
-                fontSize = fallbackFontSize,
-                lineHeight = fallbackLineHeight,
-                maxLines = 1,
-                softWrap = false,
-                style = TextStyle(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                )
+        } else if (canAnimate && activeFrame != null) {
+            Image(
+                bitmap = activeFrame.asImageBitmap(),
+                contentDescription = emoji,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(boxSizeDp)
+                    .graphicsLayer { alpha = notoAlpha }
             )
         }
     }
