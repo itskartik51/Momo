@@ -53,8 +53,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 internal object AnimatedEmojiCache {
-    const val MAX_CONCURRENT_ANIMATIONS = 4
-
     private const val NOTO_BASE_URL = "https://fonts.gstatic.com/s/e/notoemoji/latest"
     private const val CACHE_FOLDER_NAME = "animated_emojis"
     private const val MISSING_PREFS_NAME = "momo_animated_emoji_missing"
