@@ -11,6 +11,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
+import java.util.Locale
 
 data class CallLogItem(
     val id: String = "",
@@ -23,7 +24,8 @@ data class CallLogItem(
  * Hybrid Signaling & Logging Architecture:
  * - Realtime Database (RTDB): Dedicated WebSocket for instant calling state handshakes
  *   (calling -> ringing -> accepted -> connected / declined / busy / ended), bidirectional
- *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, and network handover reconnect signals.
+ *   WebRTC SDP/ICE renegotiation, live Voice <-> Video switch, live mute state sync,
+ *   and network handover reconnect signals.
  * - Firestore: Document 'App/call_logs' storing latest 100 call records plus 'longest_call' record.
  */
 object FirestoreCallService {
@@ -40,6 +42,7 @@ object FirestoreCallService {
     private var remoteCandidatesNodeName: String? = null
     private var modeSwitchListener: ValueEventListener? = null
     private var reconnectListener: ValueEventListener? = null
+    private var muteStateListener: ValueEventListener? = null
 
     private var lastSentOfferSdp: String = ""
     private var lastSentAnswerSdp: String = ""
@@ -84,6 +87,44 @@ object FirestoreCallService {
         if (status == "ended" || status == "declined" || status == "busy") {
             clearWebRtcPayload()
         }
+    }
+
+    fun updateMuteState(userId: String, isMuted: Boolean) {
+        val normalizedId = userId.trim().lowercase(Locale.ROOT)
+        if (normalizedId.isBlank()) return
+        signalRef.child("muteState").child(normalizedId).setValue(isMuted)
+    }
+
+    fun startMuteStateListener(
+        myUserId: String,
+        onPartnerMuteChanged: (isMuted: Boolean) -> Unit
+    ) {
+        stopMuteStateListener()
+        val normalizedMyId = myUserId.trim().lowercase(Locale.ROOT)
+
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                var partnerMuted = false
+                for (child in snapshot.children) {
+                    val key = child.key ?: continue
+                    if (!key.equals(normalizedMyId, ignoreCase = true)) {
+                        partnerMuted = child.getValue(Boolean::class.java) ?: false
+                        break
+                    }
+                }
+                onPartnerMuteChanged(partnerMuted)
+            }
+
+            override fun onCancelled(error: DatabaseError) {}
+        }
+
+        muteStateListener = listener
+        signalRef.child("muteState").addValueEventListener(listener)
+    }
+
+    fun stopMuteStateListener() {
+        muteStateListener?.let { signalRef.child("muteState").removeEventListener(it) }
+        muteStateListener = null
     }
 
     fun sendSdpOffer(sdp: String) {
@@ -314,6 +355,7 @@ object FirestoreCallService {
         signalRef.child("calleeCandidates").removeValue()
         signalRef.child("modeSwitch").removeValue()
         signalRef.child("reconnectRequest").removeValue()
+        signalRef.child("muteState").removeValue()
     }
 
     fun startSignalingListener(
@@ -398,6 +440,7 @@ object FirestoreCallService {
         stopWebRtcSignaling()
         stopModeSwitchListener()
         stopReconnectListener()
+        stopMuteStateListener()
         signalListener?.let {
             signalRef.removeEventListener(it)
             signalListener = null
