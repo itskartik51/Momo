@@ -228,9 +228,8 @@ fun ChatScreen(
             val visibleItems = listState.layoutInfo.visibleItemsInfo
             if (visibleItems.isEmpty()) return@derivedStateOf emptySet<String>()
 
-            val activeIds = LinkedHashSet<String>(AnimatedEmojiCache.MAX_CONCURRENT_ANIMATIONS)
-            val sortedVisible = visibleItems.sortedBy { it.index }
-            for (itemInfo in sortedVisible) {
+            val activeIds = LinkedHashSet<String>()
+            for (itemInfo in visibleItems) {
                 val msgIdx = itemInfo.index - 1
                 if (msgIdx < 0) continue
                 val displayItem = reversedDisplayItems.getOrNull(msgIdx) ?: continue
@@ -241,9 +240,6 @@ fun ChatScreen(
                 if (hasReplyToMsg || hasActiveStatusReply) continue
                 if (getPureEmojiCount(msg.text) == 1) {
                     activeIds.add(msg.id)
-                    if (activeIds.size >= AnimatedEmojiCache.MAX_CONCURRENT_ANIMATIONS) {
-                        break
-                    }
                 }
             }
             activeIds
