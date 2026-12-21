@@ -31,12 +31,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -119,6 +121,10 @@ fun ActiveCallScreen(
     // Auto-hide controls in Video Call mode
     var areVideoControlsVisible by remember { mutableStateOf(true) }
     var controlsTouchCounter by remember { mutableIntStateOf(0) }
+
+    // Measured pixel heights of top bar and bottom control deck for accurate self-view positioning
+    var topControlsHeightPx by remember { mutableFloatStateOf(0f) }
+    var bottomControlsHeightPx by remember { mutableFloatStateOf(0f) }
 
     // Back press minimizes call into System PiP (Video) or floating pill (Voice)
     BackHandler(enabled = !isSystemPipMode) {
@@ -168,6 +174,7 @@ fun ActiveCallScreen(
     }
 
     val isVideoMode = CallManager.isVideoMode
+    val isPartnerMuted = CallManager.isPartnerMuted
     val incomingModeRequest = CallManager.incomingModeSwitchRequest
 
     // Auto-hide controls after 3.5 seconds when in Video mode & no popup is open
@@ -235,7 +242,7 @@ fun ActiveCallScreen(
         (outQualityP > 0 || inQualityP > 0 || remoteVideoTrack != null || localVideoTrack != null)
     val outQualityLabel = if (outQualityP > 0) "${outQualityP}p" else "--"
     val inQualityLabel = if (inQualityP > 0) "${inQualityP}p" else "--"
-    val videoQualityCapsuleText = "↑ $outQualityLabel  •  ↓ $inQualityLabel"
+    val videoQualityCapsuleText = "↑ $outQualityLabel • ↓ $inQualityLabel"
 
     // Subtle ambient pulse for Voice Mode avatar
     val pulseTransition = rememberInfiniteTransition(label = "AvatarPulse")
@@ -262,6 +269,8 @@ fun ActiveCallScreen(
     val activeCircleTint = Color(0xFF1E1F22)
     val inactiveCircleBg = Color(0xFF2C2D32)
     val inactiveCircleTint = Color.White
+    val topBarItemSize = 34.dp
+    val topBarBgColor = Color(0xFF242529).copy(alpha = 0.88f)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -293,7 +302,9 @@ fun ActiveCallScreen(
                 partnerDisplayName = partnerDisplayName,
                 callStatusText = callStatusText,
                 screenWidthPx = screenWidthPx,
-                screenHeightPx = screenHeightPx
+                screenHeightPx = screenHeightPx,
+                topControlsHeightPx = topControlsHeightPx,
+                bottomControlsHeightPx = bottomControlsHeightPx
             )
         } else {
             Column(
@@ -358,7 +369,7 @@ fun ActiveCallScreen(
             }
         }
 
-        // 2. Top Bar (Minimize Button + Quality Capsule + True-Centered Caller Info + Latency & Audio Pill)
+        // 2. Top Bar (Uniform 34.dp circles & capsules: v + Quality | Partner & Timer | Partner MicOff + Speaker + Latency)
         AnimatedVisibility(
             visible = !isVideoMode || areVideoControlsVisible,
             enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 },
@@ -367,22 +378,31 @@ fun ActiveCallScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
         ) {
-            Box(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0) {
+                            val measured = coords.size.height.toFloat()
+                            if (topControlsHeightPx != measured) {
+                                topControlsHeightPx = measured
+                            }
+                        }
+                    }
                     .statusBarsPadding()
-                    .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                    .padding(top = 12.dp, start = 12.dp, end = 12.dp)
             ) {
-                // Left Column: Minimize Button + Outgoing/Incoming Quality Capsule underneath
-                Column(
-                    horizontalAlignment = Alignment.Start,
-                    modifier = Modifier.align(Alignment.TopStart)
+                // Left Slot: Minimize Button (34.dp) + Quality Capsule (34.dp height) centered between v and Timer
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(topBarItemSize)
                             .clip(CircleShape)
-                            .background(Color(0xFF242529).copy(alpha = 0.88f))
+                            .background(topBarBgColor)
                             .bounceClick(scaleDown = 0.90f) {
                                 onMinimizeCall()
                             },
@@ -392,27 +412,35 @@ fun ActiveCallScreen(
                             imageVector = Icons.Default.KeyboardArrowDown,
                             contentDescription = "Minimize Call",
                             tint = Color.White,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
                     if (showQualityCapsule) {
-                        Spacer(modifier = Modifier.height(8.dp))
-
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50.dp))
-                                .background(Color(0xFF242529).copy(alpha = 0.88f))
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = videoQualityCapsuleText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.White,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(topBarItemSize)
+                                    .clip(RoundedCornerShape(50.dp))
+                                    .background(topBarBgColor)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = videoQualityCapsuleText,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -422,8 +450,8 @@ fun ActiveCallScreen(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 122.dp)
+                            .widthIn(max = 110.dp)
+                            .padding(horizontal = 4.dp)
                     ) {
                         Text(
                             text = partnerDisplayName,
@@ -443,63 +471,85 @@ fun ActiveCallScreen(
                     }
                 }
 
-                // Right Capsules: Audio Route Toggle (in Video Mode) + Latency Pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .heightIn(min = 38.dp)
+                // Right Slot: Partner Mic-Off (34.dp, only when muted) + Speaker (34.dp, video mode) + Latency Pill (34.dp height)
+                Box(
+                    contentAlignment = Alignment.CenterEnd,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    if (isVideoMode) {
-                        val audioIcon = when (AudioMan.currentDevice) {
-                            CallAudioDevice.WIRED -> Icons.Default.Headset
-                            CallAudioDevice.BLUETOOTH -> Icons.Default.Bluetooth
-                            else -> Icons.Default.VolumeUp
-                        }
-                        val isAudioHighlighted = AudioMan.isSpeakerOn
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isAudioHighlighted) Color.White else Color(0xFF242529).copy(alpha = 0.88f)
-                                )
-                                .bounceClick(scaleDown = 0.90f) {
-                                    controlsTouchCounter++
-                                    AudioMan.toggleSpeaker(context)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = audioIcon,
-                                contentDescription = "Audio Output",
-                                tint = if (isAudioHighlighted) Color(0xFF1E1F22) else Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50.dp))
-                            .background(Color(0xFF242529).copy(alpha = 0.88f))
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Box(
+                        if (isPartnerMuted) {
+                            Box(
+                                modifier = Modifier
+                                    .size(topBarItemSize)
+                                    .clip(CircleShape)
+                                    .background(topBarBgColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MicOff,
+                                    contentDescription = "Partner Muted",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (isVideoMode) {
+                            val audioIcon = when (AudioMan.currentDevice) {
+                                CallAudioDevice.WIRED -> Icons.Default.Headset
+                                CallAudioDevice.BLUETOOTH -> Icons.Default.Bluetooth
+                                else -> Icons.Default.VolumeUp
+                            }
+                            val isAudioHighlighted = AudioMan.isSpeakerOn
+                            Box(
+                                modifier = Modifier
+                                    .size(topBarItemSize)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isAudioHighlighted) Color.White else topBarBgColor
+                                    )
+                                    .bounceClick(scaleDown = 0.90f) {
+                                        controlsTouchCounter++
+                                        AudioMan.toggleSpeaker(context)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = audioIcon,
+                                    contentDescription = "Audio Output",
+                                    tint = if (isAudioHighlighted) Color(0xFF1E1F22) else Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                        Text(
-                            text = "${if (latency > 0) latency else 120} ms",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFB0B3B8)
-                        )
+                                .height(topBarItemSize)
+                                .clip(RoundedCornerShape(50.dp))
+                                .background(topBarBgColor)
+                                .padding(horizontal = 7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Text(
+                                text = "${if (latency > 0) latency else 120} ms",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFFB0B3B8),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -538,168 +588,180 @@ fun ActiveCallScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
         ) {
-            Surface(
+            Box(
                 modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 24.dp)
-                    .fillMaxWidth(),
-                shape = RoundedCornerShape(32.dp),
-                color = Color(0xFF1E1F22).copy(alpha = if (isVideoMode) 0.92f else 1f),
-                tonalElevation = 6.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(animationSpec = tween(260))
-                        .padding(horizontal = 12.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!isVideoMode) {
-                            // VOICE CALL: 4 Buttons -> Mute | Hold | Speaker/Audio | Video
-                            val isMicActive = CallManager.isMuted
-                            CallDeckActionButton(
-                                icon = if (isMicActive) Icons.Default.MicOff else Icons.Default.Mic,
-                                label = if (isMicActive) "Unmute" else "Mute",
-                                isActive = isMicActive,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = { CallManager.toggleMute(context) }
-                            )
-
-                            CallDeckActionButton(
-                                icon = Icons.Default.Pause,
-                                label = "Hold",
-                                isActive = isHoldActive,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = { isHoldActive = !isHoldActive }
-                            )
-
-                            val audioBtnIcon = when (AudioMan.currentDevice) {
-                                CallAudioDevice.WIRED -> Icons.Default.Headset
-                                CallAudioDevice.BLUETOOTH -> Icons.Default.Bluetooth
-                                else -> Icons.Default.VolumeUp
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0) {
+                            val measured = coords.size.height.toFloat()
+                            if (bottomControlsHeightPx != measured) {
+                                bottomControlsHeightPx = measured
                             }
-                            val audioBtnLabel = when (AudioMan.currentDevice) {
-                                CallAudioDevice.WIRED -> "Headset"
-                                CallAudioDevice.BLUETOOTH -> "Bluetooth"
-                                else -> "Speaker"
-                            }
-                            CallDeckActionButton(
-                                icon = audioBtnIcon,
-                                label = audioBtnLabel,
-                                isActive = AudioMan.isSpeakerOn,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = { AudioMan.toggleSpeaker(context) }
-                            )
-
-                            // 4th Option: Switch to Video Call Popup Trigger
-                            CallDeckActionButton(
-                                icon = Icons.Default.Videocam,
-                                label = "Video",
-                                isActive = CallManager.isWaitingForModeSwitch,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    confirmSwitchTarget = "video"
-                                }
-                            )
-                        } else {
-                            // VIDEO CALL: 4 Buttons -> Flip | Cam Off | Mute | Voice
-                            CallDeckActionButton(
-                                icon = Icons.Default.FlipCameraAndroid,
-                                label = "Flip",
-                                isActive = false,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    WebRtcEngine.flipCamera()
-                                }
-                            )
-
-                            CallDeckActionButton(
-                                icon = if (isCameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                label = if (isCameraEnabled) "Cam Off" else "Cam On",
-                                isActive = !isCameraEnabled,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    WebRtcEngine.setCameraEnabled(!isCameraEnabled)
-                                }
-                            )
-
-                            val isMicActive = CallManager.isMuted
-                            CallDeckActionButton(
-                                icon = if (isMicActive) Icons.Default.MicOff else Icons.Default.Mic,
-                                label = if (isMicActive) "Unmute" else "Mute",
-                                isActive = isMicActive,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    CallManager.toggleMute(context)
-                                }
-                            )
-
-                            // 4th Option: Switch Back to Audio Call Popup Trigger
-                            CallDeckActionButton(
-                                icon = Icons.Default.Call,
-                                label = "Voice",
-                                isActive = false,
-                                activeBg = activeCircleBg,
-                                activeTint = activeCircleTint,
-                                inactiveBg = inactiveCircleBg,
-                                inactiveTint = inactiveCircleTint,
-                                onClick = {
-                                    controlsTouchCounter++
-                                    confirmSwitchTarget = "audio"
-                                }
-                            )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    // Centered Red Pill End Call Button
-                    Box(
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(32.dp),
+                    color = Color(0xFF1E1F22).copy(alpha = if (isVideoMode) 0.92f else 1f),
+                    tonalElevation = 6.dp
+                ) {
+                    Column(
                         modifier = Modifier
-                            .width(148.dp)
-                            .height(52.dp)
-                            .clip(RoundedCornerShape(50.dp))
-                            .background(Color(0xFFE53935))
-                            .bounceClick(scaleDown = 0.92f) {
-                                onEndCall()
-                            },
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = tween(260))
+                            .padding(horizontal = 12.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.CallEnd,
-                            contentDescription = "End Call",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!isVideoMode) {
+                                // VOICE CALL: 4 Buttons -> Mute | Hold | Speaker/Audio | Video
+                                val isMicActive = CallManager.isMuted
+                                CallDeckActionButton(
+                                    icon = if (isMicActive) Icons.Default.MicOff else Icons.Default.Mic,
+                                    label = if (isMicActive) "Unmute" else "Mute",
+                                    isActive = isMicActive,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = { CallManager.toggleMute(context) }
+                                )
+
+                                CallDeckActionButton(
+                                    icon = Icons.Default.Pause,
+                                    label = "Hold",
+                                    isActive = isHoldActive,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = { isHoldActive = !isHoldActive }
+                                )
+
+                                val audioBtnIcon = when (AudioMan.currentDevice) {
+                                    CallAudioDevice.WIRED -> Icons.Default.Headset
+                                    CallAudioDevice.BLUETOOTH -> Icons.Default.Bluetooth
+                                    else -> Icons.Default.VolumeUp
+                                }
+                                val audioBtnLabel = when (AudioMan.currentDevice) {
+                                    CallAudioDevice.WIRED -> "Headset"
+                                    CallAudioDevice.BLUETOOTH -> "Bluetooth"
+                                    else -> "Speaker"
+                                }
+                                CallDeckActionButton(
+                                    icon = audioBtnIcon,
+                                    label = audioBtnLabel,
+                                    isActive = AudioMan.isSpeakerOn,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = { AudioMan.toggleSpeaker(context) }
+                                )
+
+                                // 4th Option: Switch to Video Call Popup Trigger
+                                CallDeckActionButton(
+                                    icon = Icons.Default.Videocam,
+                                    label = "Video",
+                                    isActive = CallManager.isWaitingForModeSwitch,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = {
+                                        confirmSwitchTarget = "video"
+                                    }
+                                )
+                            } else {
+                                // VIDEO CALL: 4 Buttons -> Flip | Cam Off | Mute | Voice
+                                CallDeckActionButton(
+                                    icon = Icons.Default.FlipCameraAndroid,
+                                    label = "Flip",
+                                    isActive = false,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = {
+                                        controlsTouchCounter++
+                                        WebRtcEngine.flipCamera()
+                                    }
+                                )
+
+                                CallDeckActionButton(
+                                    icon = if (isCameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                    label = if (isCameraEnabled) "Cam Off" else "Cam On",
+                                    isActive = !isCameraEnabled,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = {
+                                        controlsTouchCounter++
+                                        WebRtcEngine.setCameraEnabled(!isCameraEnabled)
+                                    }
+                                )
+
+                                val isMicActive = CallManager.isMuted
+                                CallDeckActionButton(
+                                    icon = if (isMicActive) Icons.Default.MicOff else Icons.Default.Mic,
+                                    label = if (isMicActive) "Unmute" else "Mute",
+                                    isActive = isMicActive,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = {
+                                        controlsTouchCounter++
+                                        CallManager.toggleMute(context)
+                                    }
+                                )
+
+                                // 4th Option: Switch Back to Audio Call Popup Trigger
+                                CallDeckActionButton(
+                                    icon = Icons.Default.Call,
+                                    label = "Voice",
+                                    isActive = false,
+                                    activeBg = activeCircleBg,
+                                    activeTint = activeCircleTint,
+                                    inactiveBg = inactiveCircleBg,
+                                    inactiveTint = inactiveCircleTint,
+                                    onClick = {
+                                        controlsTouchCounter++
+                                        confirmSwitchTarget = "audio"
+                                    }
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        // Centered Red Pill End Call Button
+                        Box(
+                            modifier = Modifier
+                                .width(148.dp)
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(50.dp))
+                                .background(Color(0xFFE53935))
+                                .bounceClick(scaleDown = 0.92f) {
+                                    onEndCall()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CallEnd,
+                                contentDescription = "End Call",
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
             }
