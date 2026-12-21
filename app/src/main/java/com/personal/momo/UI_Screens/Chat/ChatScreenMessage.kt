@@ -326,6 +326,8 @@ internal fun MessageBubbleRow(
     isLastInGroup: Boolean,
     isLastInSenderGroup: Boolean = isLastInGroup,
     isBottomMostMessage: Boolean = false,
+    shouldAnimateEmoji: Boolean = false,
+    isScrollSettled: Boolean = true,
     myCode: Int,
     partnerDisplayName: String,
     onToggleSelect: (String) -> Unit,
@@ -610,7 +612,9 @@ internal fun MessageBubbleRow(
                         isOutgoing = isOutgoing,
                         isLastInGroup = isLastInGroup,
                         formattedTime = formattedTime,
-                        status = message.status
+                        status = message.status,
+                        isEmojiPlayAllowed = shouldAnimateEmoji,
+                        isScrollSettled = isScrollSettled
                     )
                 }
             } else if (isSticker) {
@@ -1011,7 +1015,9 @@ private fun FloatingEmojiContent(
     isOutgoing: Boolean,
     isLastInGroup: Boolean,
     formattedTime: String,
-    status: Int
+    status: Int,
+    isEmojiPlayAllowed: Boolean,
+    isScrollSettled: Boolean
 ) {
     val emojiFontSize = when (emojiCount) {
         1 -> 50.sp
@@ -1028,14 +1034,24 @@ private fun FloatingEmojiContent(
         horizontalAlignment = if (isOutgoing) Alignment.End else Alignment.Start,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
-        Text(
-            text = text,
-            fontSize = emojiFontSize,
-            lineHeight = emojiLineHeight,
-            style = TextStyle(
-                platformStyle = PlatformTextStyle(includeFontPadding = false)
+        if (emojiCount == 1) {
+            SingleAnimatedEmojiView(
+                emoji = text,
+                isPlayAllowed = isEmojiPlayAllowed,
+                isScrollSettled = isScrollSettled,
+                fallbackFontSize = emojiFontSize,
+                fallbackLineHeight = emojiLineHeight
             )
-        )
+        } else {
+            Text(
+                text = text,
+                fontSize = emojiFontSize,
+                lineHeight = emojiLineHeight,
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                )
+            )
+        }
 
         if (isLastInGroup) {
             Spacer(modifier = Modifier.height(3.dp))
