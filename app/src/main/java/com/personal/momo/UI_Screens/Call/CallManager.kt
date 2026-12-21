@@ -210,10 +210,15 @@ object CallManager {
         pendingRecoveryDispatchRunnable = null
     }
 
-    private fun startMuteStateObserver(context: Context) {
+    private fun resolvePartnerId(context: Context): String {
         val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        return if (myId == "kanu") "momo" else "kanu"
+    }
+
+    private fun startMuteStateObserver(context: Context) {
+        val partnerId = resolvePartnerId(context)
         FirestoreCallService.startMuteStateListener(
-            myUserId = myId,
+            partnerUserId = partnerId,
             onPartnerMuteChanged = { muted ->
                 isPartnerMuted = if (isCallActive && !isTerminalNoticeActive) muted else false
             }
@@ -221,9 +226,9 @@ object CallManager {
     }
 
     private fun startCamStateObserver(context: Context) {
-        val myId = CacheManager.getAppUserId(context).lowercase(Locale.ROOT)
+        val partnerId = resolvePartnerId(context)
         FirestoreCallService.startCamStateListener(
-            myUserId = myId,
+            partnerUserId = partnerId,
             onPartnerCamChanged = { cameraOn ->
                 isPartnerCameraOn = if (isCallActive && !isTerminalNoticeActive) cameraOn else true
                 if (!cameraOn) {
@@ -615,6 +620,9 @@ object CallManager {
     fun startSignalingListener(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        if (isSignalingListening && (isCallActive || isIncomingCall)) {
+            return
+        }
         isSignalingListening = true
         val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
 
@@ -677,6 +685,12 @@ object CallManager {
                     connectionStage = ""
                     if (connectedAtTimestamp == 0L) {
                         connectedAtTimestamp = System.currentTimeMillis()
+                    }
+                    if (!FirestoreCallService.hasMuteStateListener()) {
+                        startMuteStateObserver(ctx)
+                    }
+                    if (!FirestoreCallService.hasCamStateListener()) {
+                        startCamStateObserver(ctx)
                     }
                     AudioMan.refreshAndRoute(ctx)
                     try {
@@ -771,7 +785,7 @@ object CallManager {
         connectedAtTimestamp = 0L
 
         val myId = CacheManager.getAppUserId(ctx).lowercase(Locale.ROOT)
-        val targetId = if (myId == "kanu") "momo" else "kanu"
+        val targetId = resolvePartnerId(ctx)
         val partnerDisplayName = PrefNameManager.getPartnerDisplayName(ctx)
             .ifBlank { if (myId == "kanu") "Momo" else "Kanu" }
         activeCallerCode = if (myId == "kanu") 1 else 2
