@@ -5,6 +5,7 @@ import android.os.Looper
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import com.google.firebase.firestore.FieldValue
@@ -43,7 +44,9 @@ object FirestoreCallService {
     private var modeSwitchListener: ValueEventListener? = null
     private var reconnectListener: ValueEventListener? = null
     private var muteStateListener: ValueEventListener? = null
+    private var muteStateRef: DatabaseReference? = null
     private var camStateListener: ValueEventListener? = null
+    private var camStateRef: DatabaseReference? = null
 
     private var lastSentOfferSdp: String = ""
     private var lastSentAnswerSdp: String = ""
@@ -56,6 +59,10 @@ object FirestoreCallService {
     private const val STALE_CALL_EXPIRY_MS = 60_000L
     private const val CLOCK_SKEW_TOLERANCE_MS = 120_000L
     private const val RTDB_REFRESH_DEBOUNCE_MS = 1500L
+
+    fun hasMuteStateListener(): Boolean = muteStateListener != null
+
+    fun hasCamStateListener(): Boolean = camStateListener != null
 
     fun sendCallSignal(
         caller: String,
@@ -97,35 +104,36 @@ object FirestoreCallService {
     }
 
     fun startMuteStateListener(
-        myUserId: String,
+        partnerUserId: String,
         onPartnerMuteChanged: (isMuted: Boolean) -> Unit
     ) {
         stopMuteStateListener()
-        val normalizedMyId = myUserId.trim().lowercase(Locale.ROOT)
+        val normalizedPartnerId = partnerUserId.trim().lowercase(Locale.ROOT)
+        if (normalizedPartnerId.isBlank()) return
 
+        val ref = signalRef.child("muteState").child(normalizedPartnerId)
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                var partnerMuted = false
-                for (child in snapshot.children) {
-                    val key = child.key ?: continue
-                    if (!key.equals(normalizedMyId, ignoreCase = true)) {
-                        partnerMuted = child.getValue(Boolean::class.java) ?: false
-                        break
-                    }
-                }
+                val partnerMuted = snapshot.getValue(Boolean::class.java) ?: false
                 onPartnerMuteChanged(partnerMuted)
             }
 
             override fun onCancelled(error: DatabaseError) {}
         }
 
+        muteStateRef = ref
         muteStateListener = listener
-        signalRef.child("muteState").addValueEventListener(listener)
+        ref.addValueEventListener(listener)
     }
 
     fun stopMuteStateListener() {
-        muteStateListener?.let { signalRef.child("muteState").removeEventListener(it) }
+        val listener = muteStateListener
+        val ref = muteStateRef
+        if (listener != null && ref != null) {
+            ref.removeEventListener(listener)
+        }
         muteStateListener = null
+        muteStateRef = null
     }
 
     fun updateCamState(userId: String, isCameraOn: Boolean) {
@@ -135,35 +143,36 @@ object FirestoreCallService {
     }
 
     fun startCamStateListener(
-        myUserId: String,
+        partnerUserId: String,
         onPartnerCamChanged: (isCameraOn: Boolean) -> Unit
     ) {
         stopCamStateListener()
-        val normalizedMyId = myUserId.trim().lowercase(Locale.ROOT)
+        val normalizedPartnerId = partnerUserId.trim().lowercase(Locale.ROOT)
+        if (normalizedPartnerId.isBlank()) return
 
+        val ref = signalRef.child("camState").child(normalizedPartnerId)
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                var partnerCameraOn = true
-                for (child in snapshot.children) {
-                    val key = child.key ?: continue
-                    if (!key.equals(normalizedMyId, ignoreCase = true)) {
-                        partnerCameraOn = child.getValue(Boolean::class.java) ?: true
-                        break
-                    }
-                }
+                val partnerCameraOn = snapshot.getValue(Boolean::class.java) ?: true
                 onPartnerCamChanged(partnerCameraOn)
             }
 
             override fun onCancelled(error: DatabaseError) {}
         }
 
+        camStateRef = ref
         camStateListener = listener
-        signalRef.child("camState").addValueEventListener(listener)
+        ref.addValueEventListener(listener)
     }
 
     fun stopCamStateListener() {
-        camStateListener?.let { signalRef.child("camState").removeEventListener(it) }
+        val listener = camStateListener
+        val ref = camStateRef
+        if (listener != null && ref != null) {
+            ref.removeEventListener(listener)
+        }
         camStateListener = null
+        camStateRef = null
     }
 
     fun sendSdpOffer(sdp: String) {
@@ -408,7 +417,11 @@ object FirestoreCallService {
         onCallBusy: () -> Unit = {},
         onCallEnded: () -> Unit
     ) {
-        stopSignalingListener()
+        // Detach only the previous call-status listener so active call observers keep running
+        signalListener?.let {
+            signalRef.removeEventListener(it)
+            signalListener = null
+        }
 
         var lastStatus = ""
         var lastTimestamp = 0L
