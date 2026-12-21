@@ -90,6 +90,7 @@ internal object MediaRenderCache {
     fun trimMemory() {
         blurCache.evictAll()
         fileCache.evictAll()
+        AnimatedEmojiCache.trimMemory()
     }
 
     fun getStickerImageLoader(context: Context): ImageLoader {
