@@ -1164,9 +1164,6 @@ internal fun SmartMessageContentLayout(
     }
 
     val hasReply = quoteContent != null
-    val hasReactions = message.reactions.isNotEmpty()
-    val effectivePadBottom = if (hasReactions && isLastInGroup) padBottom + 5.dp else padBottom
-    val effectiveTimePadBottom = if (hasReactions && isLastInGroup) timePadBottom + 5.dp else timePadBottom
 
     Layout(
         modifier = modifier,
@@ -1245,13 +1242,13 @@ internal fun SmartMessageContentLayout(
         val bubblePadStart = padStart.roundToPx()
         val bubblePadEnd = padEnd.roundToPx()
         val bubblePadTop = padTop.roundToPx()
-        val bubblePadBottom = effectivePadBottom.roundToPx()
+        val bubblePadBottom = padBottom.roundToPx()
 
         val quoteMargin = 6.dp.roundToPx()
         val quoteSpacing = 5.5.dp.roundToPx()
 
         val timePadEndPx = timePadEnd.roundToPx()
-        val timePadBottomPx = effectiveTimePadBottom.roundToPx()
+        val timePadBottomPx = timePadBottom.roundToPx()
         val horizontalGapPx = horizontalGap.roundToPx()
 
         val maxTextWidth = (constraints.maxWidth - bubblePadStart - bubblePadEnd).coerceAtLeast(0)
