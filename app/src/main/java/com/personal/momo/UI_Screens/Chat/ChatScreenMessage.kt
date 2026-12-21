@@ -426,7 +426,7 @@ internal fun MessageBubbleRow(
     val isFloatingEmoji = !hasReply && !isMedia && !isSticker && !isViewOnce && (pureEmojiCount in 1..3)
 
     val hasReactions = !isViewOnce && message.reactions.isNotEmpty()
-    val reactionBadgeOffsetY = if (isSticker && isLastInGroup) 18.dp else 14.dp
+    val reactionBadgeOffsetY = if ((isSticker || isFloatingEmoji) && isLastInGroup) 21.dp else 19.5.dp
     val reactionTouchPadH = 14.dp
     val reactionTouchPadTop = 16.dp
     val baseBottomSpacing = when {
@@ -606,16 +606,38 @@ internal fun MessageBubbleRow(
                             }
                         }
                 ) {
-                    FloatingEmojiContent(
-                        text = message.text.trim(),
-                        emojiCount = pureEmojiCount,
-                        isOutgoing = isOutgoing,
-                        isLastInGroup = isLastInGroup,
-                        formattedTime = formattedTime,
-                        status = message.status,
-                        isEmojiPlayAllowed = shouldAnimateEmoji,
-                        isScrollSettled = isScrollSettled
-                    )
+                    Box(
+                        modifier = Modifier
+                            .align(if (isOutgoing) Alignment.TopEnd else Alignment.TopStart)
+                            .padding(bottom = badgeBottomClearance)
+                    ) {
+                        FloatingEmojiContent(
+                            text = message.text.trim(),
+                            emojiCount = pureEmojiCount,
+                            isOutgoing = isOutgoing,
+                            isLastInGroup = isLastInGroup,
+                            formattedTime = formattedTime,
+                            status = message.status,
+                            isEmojiPlayAllowed = shouldAnimateEmoji,
+                            isScrollSettled = isScrollSettled
+                        )
+                    }
+
+                    if (hasReactions) {
+                        ReactionBadge(
+                            messageId = message.id,
+                            reactions = message.reactions,
+                            isOutgoing = isOutgoing,
+                            isSelectionMode = isSelectionMode,
+                            touchPadHorizontal = reactionTouchPadH,
+                            touchPadTop = reactionTouchPadTop,
+                            touchPadBottom = badgeBottomPad,
+                            onClick = { currentOnReactionBadgeClick(message) },
+                            onToggleSelect = { currentOnToggleSelect(message.id) },
+                            modifier = Modifier
+                                .align(if (isOutgoing) Alignment.BottomEnd else Alignment.BottomStart)
+                        )
+                    }
                 }
             } else if (isSticker) {
                 Box(
