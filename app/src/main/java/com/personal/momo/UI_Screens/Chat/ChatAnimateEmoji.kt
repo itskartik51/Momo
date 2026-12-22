@@ -6,7 +6,6 @@ import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import android.util.LruCache
 import android.view.View
@@ -97,15 +96,7 @@ internal object AnimatedEmojiCache {
         } catch (_: Throwable) {
             1f
         }
-        if (animScale <= 0f) return false
-
-        val isPowerSave = try {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            pm?.isPowerSaveMode == true
-        } catch (_: Throwable) {
-            false
-        }
-        return !isPowerSave
+        return animScale > 0f
     }
 
     fun toNotoCodepointKey(rawEmoji: String): String? {
